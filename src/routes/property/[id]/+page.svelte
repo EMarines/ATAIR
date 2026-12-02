@@ -6,7 +6,7 @@
 	import { goto } from '$app/navigation';
 	// import { filtContPropInte } from '$lib/functions/filProperties';
 	import { findContactsForProperty } from '$lib/functions/filContacts';
-	import { getSentContactIdsForProperty } from '$lib/functions/propertyMatching';
+	import { getSentContactIdsForProperty, isS3Property } from '$lib/functions/propertyMatching';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
 	import { contactsStore, binnaclesStore, systStatus } from '$lib/stores/dataStore';
@@ -262,8 +262,11 @@
 			: (property?.public_url || '');
 		let saludo = contacto ? `¡${saludoHora}, ${contacto}!` : `¡${saludoHora}!`;
 		let infoContacto = `${empresa.agentName}, asesor de ventas en ${empresa.companyName}, tel. ${empresa.phoneNumber}, email ${empresa.email}. Visita ${empresa.companyUrl} ¡Seguro encuentras algo de interés!`;
+		const shareText = isS3Property(property)
+			? 'Te comparto la información de esta propiedad (es de un compañero con quien hacemos sinergia).'
+			: 'Te comparto la información de esta propiedad.';
 		let msg = propUrl
-			? `${propUrl}\n\n${saludo} Te comparto la información de esta propiedad.\n\n${infoContacto}`
+			? `${propUrl}\n\n${saludo} ${shareText}\n\n${infoContacto}`
 			: `${saludo} Te comparto la información.\n\n${infoContacto}`;
 		let tel = contact.telephon;
 
@@ -316,8 +319,11 @@
 			: (property?.public_url || '');
 		let saludo = contacto ? `¡${saludoHora}, ${contacto}!` : `¡${saludoHora}!`;
 		let infoContacto = `${empresa.agentName}, asesor de ventas en ${empresa.companyName}, tel. ${empresa.phoneNumber}, email ${empresa.email}. Visita ${empresa.companyUrl} ¡Seguro encuentras algo de interés!`;
+		const shareText = isS3Property(property)
+			? 'Te comparto la información de esta propiedad (es de un compañero con quien hacemos sinergia).'
+			: 'Te comparto la información de esta propiedad.';
 		let msg = propUrl
-			? `${propUrl}\n\n${saludo} Te comparto la información de esta propiedad.\n\n${infoContacto}`
+			? `${propUrl}\n\n${saludo} ${shareText}\n\n${infoContacto}`
 			: `${saludo} Te comparto la información.\n\n${infoContacto}`;
 
 		// Abrir WhatsApp con el número limpio

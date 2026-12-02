@@ -164,6 +164,7 @@
 					action: 'CREATE_CONTACT',
 					requestedBy: 'AddContact_Component',
 					testMode: isSandbox,
+					skipGoogleTask: isSynergyOrAgentContact(contactData),
 					version: '1.0',
 					environment: environment
 				},
@@ -636,8 +637,29 @@
 		return dueDate.getTime();
 	}
 
+	function isSynergyOrAgentContact(contactData?: Partial<Contact> | null): boolean {
+		if (!contactData) return false;
+		const t = String(contactData.typeContact || '').trim().toLowerCase();
+		if (
+			t.includes('agente') ||
+			t.includes('constructor') ||
+			t.includes('inmobiliaria') ||
+			t.includes('colaborador') ||
+			t.includes('asesor') ||
+			t.includes('sinergia')
+		) {
+			return true;
+		}
+		const proc = String(contactData.procedencia || '').trim().toUpperCase();
+		return proc === 'S1' || proc === 'S2' || proc === 'S3';
+	}
+
 	// 📅 CREAR TAREA AUTOMÁTICA CON ESTRATEGIA COPILOTO IA PARA EL DÍA SIGUIENTE HÁBIL
 	async function createFollowUpTask(contactData: Contact, propData: Property | null, googleTaskId?: string) {
+		if (isSynergyOrAgentContact(contactData)) {
+			console.log('⏭️ [Alta Sinergia] Sin tarea automática; si se requiere, se crea manualmente.');
+			return;
+		}
 		try {
 			const nextBusinessDay = getNextBusinessDayTimestamp(contactData.createdAt);
 			const fullName = `${contactData.name} ${contactData.lastname || ''}`.trim();
@@ -840,11 +862,15 @@
 				console.error('⚠️ Error en sincronización n8n (segundo plano):', n8nError);
 			}
 
-			// 📅 Crear automáticamente la tarea de seguimiento Etapa 1 en ATAIR/Firestore
-			try {
-				await createFollowUpTask(savedContact, propData, returnedGoogleTaskId);
-			} catch (taskError) {
-				console.error('⚠️ Error creando tarea automática de Seguimiento Etapa 1:', taskError);
+			// 📅 Crear automáticamente la tarea de seguimiento Etapa 1 en ATAIR/Firestore (excepto Sinergias)
+			if (!isSynergyOrAgentContact(savedContact)) {
+				try {
+					await createFollowUpTask(savedContact, propData, returnedGoogleTaskId);
+				} catch (taskError) {
+					console.error('⚠️ Error creando tarea automática de Seguimiento Etapa 1:', taskError);
+				}
+			} else {
+				console.log('⏭️ [Alta Sinergia] Sin tarea automática; si se requiere, se crea manualmente.');
 			}
 
 			// WhatsApp automation si aplica
@@ -1516,19 +1542,19 @@
 								<label class="synergy-pill" class:active={contact.procedencia === 'S1'}>
 									<input type="radio" bind:group={contact.procedencia} value="S1" />
 									<span class="synergy-pill-badge badge-s1">S1</span>
-									<span class="synergy-pill-text">Sinergia 1 (Compartida)</span>
+									<span class="synergy-pill-text">Sinergia 1 (Publicable · Sin marca de agua)</span>
 								</label>
 
 								<label class="synergy-pill" class:active={contact.procedencia === 'S2'}>
 									<input type="radio" bind:group={contact.procedencia} value="S2" />
 									<span class="synergy-pill-badge badge-s2">S2</span>
-									<span class="synergy-pill-text">Sinergia 2 (Red Externa)</span>
+									<span class="synergy-pill-text">Sinergia 2 (No publicable · Sin marca de agua)</span>
 								</label>
 
 								<label class="synergy-pill" class:active={contact.procedencia === 'S3'}>
 									<input type="radio" bind:group={contact.procedencia} value="S3" />
 									<span class="synergy-pill-badge badge-s3">S3</span>
-									<span class="synergy-pill-text">Sinergia 3 (Alianza)</span>
+									<span class="synergy-pill-text">Sinergia 3 (No publicar · Con marca de agua)</span>
 								</label>
 
 								<label class="synergy-pill" class:active={contact.procedencia === 'MH'}>

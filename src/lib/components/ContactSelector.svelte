@@ -810,19 +810,19 @@
                 <label class="synergy-pill" class:active={modalSynergy === 'S1'}>
                   <input type="radio" bind:group={modalSynergy} value="S1" disabled={isSavingAgent} />
                   <span class="synergy-pill-badge badge-s1">S1</span>
-                  <span class="synergy-pill-text">Sinergia 1 (Compartida)</span>
+                  <span class="synergy-pill-text">Sinergia 1 (Publicable · Sin marca de agua)</span>
                 </label>
 
                 <label class="synergy-pill" class:active={modalSynergy === 'S2'}>
                   <input type="radio" bind:group={modalSynergy} value="S2" disabled={isSavingAgent} />
                   <span class="synergy-pill-badge badge-s2">S2</span>
-                  <span class="synergy-pill-text">Sinergia 2 (Red Externa)</span>
+                  <span class="synergy-pill-text">Sinergia 2 (No publicable · Sin marca de agua)</span>
                 </label>
 
                 <label class="synergy-pill" class:active={modalSynergy === 'S3'}>
                   <input type="radio" bind:group={modalSynergy} value="S3" disabled={isSavingAgent} />
                   <span class="synergy-pill-badge badge-s3">S3</span>
-                  <span class="synergy-pill-text">Sinergia 3 (Alianza)</span>
+                  <span class="synergy-pill-text">Sinergia 3 (No publicar · Con marca de agua)</span>
                 </label>
 
                 <label class="synergy-pill" class:active={modalSynergy === 'MH'}>

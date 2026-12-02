@@ -3,8 +3,10 @@ import { getContactBadgeInfo, getContactCreatedAtMs, isWithinMaxAgeYears, normal
 import {
 	findPropertiesInPriceRangeForContact,
 	getMostRecentPropertySendMs,
+	getPropertySynergyLevel,
 	hasRecentPropertySend,
-	matchPropertiesForContact
+	matchPropertiesForContact,
+	type SynergyLevel
 } from './propertyMatching';
 import { getProposalUrl } from './urlUtils';
 
@@ -378,6 +380,8 @@ export interface CopilotoMatchedPropertySummary {
 	price: number;
 	zona: string;
 	proposalUrl: string;
+	procedencia?: string;
+	synergyLevel?: SynergyLevel;
 }
 
 export interface CopilotoCandidate {
@@ -798,7 +802,9 @@ export function planCopilotoCandidates(
 				zona: String((p as any).zona || p.location || ''),
 				proposalUrl: p.public_id
 					? getProposalUrl(p.public_id, contact)
-					: String((p as any).public_url || (p as any).urlProp || '')
+					: String((p as any).public_url || (p as any).urlProp || ''),
+				procedencia: String((p as any).procedencia || '').trim().toUpperCase(),
+				synergyLevel: getPropertySynergyLevel(p)
 			}));
 
 			e4List.push(
@@ -940,7 +946,9 @@ export function planCopilotoCandidates(
 								zona: String((p as any).zona || p.location || ''),
 								proposalUrl: p.public_id
 									? getProposalUrl(p.public_id, contact)
-									: String((p as any).public_url || (p as any).urlProp || '')
+									: String((p as any).public_url || (p as any).urlProp || ''),
+								procedencia: String((p as any).procedencia || '').trim().toUpperCase(),
+								synergyLevel: getPropertySynergyLevel(p)
 							}));
 
 							e1OlderList.push(
@@ -1031,7 +1039,9 @@ export function planCopilotoCandidates(
 						zona: String((p as any).zona || p.location || ''),
 						proposalUrl: p.public_id
 							? getProposalUrl(p.public_id, contact)
-							: String((p as any).public_url || (p as any).urlProp || '')
+							: String((p as any).public_url || (p as any).urlProp || ''),
+						procedencia: String((p as any).procedencia || '').trim().toUpperCase(),
+						synergyLevel: getPropertySynergyLevel(p)
 					}));
 					e2List.push(
 						buildCandidateRecord(contact, 'E2', 2, false, summaries, baseUrl, {
@@ -1212,7 +1222,9 @@ export function buildSingleCopilotoCandidate(
 			zona: String((p as any).zona || p.location || ''),
 			proposalUrl: p.public_id
 				? getProposalUrl(p.public_id, enrichedContact)
-				: String((p as any).public_url || (p as any).urlProp || '')
+				: String((p as any).public_url || (p as any).urlProp || ''),
+			procedencia: String((p as any).procedencia || '').trim().toUpperCase(),
+			synergyLevel: getPropertySynergyLevel(p)
 		}));
 	}
 

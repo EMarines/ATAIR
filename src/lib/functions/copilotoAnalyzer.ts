@@ -7,6 +7,7 @@ import {
 	type CopilotoStage
 } from './copilotoPlanner';
 import { getContactCreatedAtMs } from './contactBadge';
+import { getS3ColleagueNotice } from './propertyMatching';
 
 export type CopilotoExecutionType = 'call' | 'whatsapp' | 'e3_form';
 export type CopilotoSuggestedStage = 'NONE' | 'E2' | 'E3' | 'E4' | 'IN';
@@ -338,6 +339,10 @@ function ensureRequiredLinksInDraft(
 		if (missingLinks.length > 0) {
 			text = `${text}\n\n${missingLinks.join('\n')}`.trim();
 		}
+		const s3Notice = getS3ColleagueNotice(candidate.matchedProperties);
+		if (s3Notice && !text.toLowerCase().includes('compañero')) {
+			text = `${text}\n\n${s3Notice}`.trim();
+		}
 	} else if (candidate.stage === 'E3' && effectiveBuscarUrl && summary?.coldStep !== 'post_step2_inactive') {
 		if (!text.includes(effectiveBuscarUrl)) {
 			text = `${text}\n\n${effectiveBuscarUrl}`.trim();
@@ -525,6 +530,8 @@ export function buildFallbackCopilotoCard(
 			if (candidate.e1Step === 'send_options') {
 				const linksBlock = propertyLinks.join('\n');
 				const optionsCount = candidate.matchedProperties.length;
+				const s3Notice = getS3ColleagueNotice(candidate.matchedProperties);
+				const s3Block = s3Notice ? `\n\n${s3Notice}` : '';
 				return {
 					contactId: candidate.contactId,
 					fullName: candidate.fullName,
@@ -537,7 +544,7 @@ export function buildFallbackCopilotoCard(
 						'Reactivar el lead con alternativas atractivas en su presupuesto antes de realizar la llamada telefónica.',
 					why: `Lead en E1 con más de 10 días desde el primer contacto. Se envían opciones hoy para calentar la relación y llamarle mañana.`,
 					recommendedExecution: 'whatsapp',
-					whatsappDraft: `Hola ${firstName}, espero que estés muy bien. Te escribo para dar seguimiento a tu interés en ${candidate.propCont || 'nuestra propiedad'}. Seleccioné estas ${optionsCount} opciones similares en ese mismo rango de precio que te pueden interesar:\n\n${linksBlock}\n\n¿Cuál te llama más la atención para agendar una visita?`,
+					whatsappDraft: `Hola ${firstName}, espero que estés muy bien. Te escribo para dar seguimiento a tu interés en ${candidate.propCont || 'nuestra propiedad'}. Seleccioné estas ${optionsCount} opciones similares en ese mismo rango de precio que te pueden interesar:\n\n${linksBlock}${s3Block}\n\n¿Cuál te llama más la atención para agendar una visita?`,
 					suggestedStageChange,
 					propertyIds,
 					propertyLinks,
@@ -612,6 +619,8 @@ export function buildFallbackCopilotoCard(
 		if (candidate.e2Step === 'send_options' && candidate.matchedProperties.length > 0) {
 			const count = candidate.matchedProperties.length;
 			const linksBlock = propertyLinks.join('\n');
+			const s3Notice = getS3ColleagueNotice(candidate.matchedProperties);
+			const s3Block = s3Notice ? `\n\n${s3Notice}` : '';
 			return {
 				contactId: candidate.contactId,
 				fullName: candidate.fullName,
@@ -623,7 +632,7 @@ export function buildFallbackCopilotoCard(
 				objective: `Validar qué le parecen estas opciones y preparar llamada mañana para confirmar detalles.${missingText}`,
 				why: `Contacto en E2 (≤30d) con criterios iniciales capturados. Se envían máx. 3 opciones para provocar respuesta y llamada de seguimiento.`,
 				recommendedExecution: 'whatsapp',
-				whatsappDraft: `Hola ${firstName}, con base en lo que me comentaste te comparto ${count === 1 ? 'esta opción que encaja' : `estas ${count} opciones que encajan`} con tu búsqueda:\n\n${linksBlock}\n\nDime qué te parecen y mañana te marco un momento para afinar detalles.`,
+				whatsappDraft: `Hola ${firstName}, con base en lo que me comentaste te comparto ${count === 1 ? 'esta opción que encaja' : `estas ${count} opciones que encajan`} con tu búsqueda:\n\n${linksBlock}${s3Block}\n\nDime qué te parecen y mañana te marco un momento para afinar detalles.`,
 				suggestedStageChange,
 				propertyIds,
 				propertyLinks,
@@ -666,6 +675,8 @@ export function buildFallbackCopilotoCard(
 		const count = candidate.matchedProperties.length;
 		const titles = candidate.matchedProperties.map((p) => p.title).slice(0, 3).join(', ');
 		const linksBlock = propertyLinks.join('\n');
+		const s3Notice = getS3ColleagueNotice(candidate.matchedProperties);
+		const s3Block = s3Notice ? `\n\n${s3Notice}` : '';
 		const sellPs = summary.askIfSellingProperty
 			? '\n\nPor cierto, ¿para esta compra también necesitas vender alguna propiedad actual? Con gusto te apoyamos con eso también.'
 			: '';
@@ -682,7 +693,7 @@ export function buildFallbackCopilotoCard(
 				: 'Mantener nutrido al cliente calificado con todo el inventario compatible no enviado y provocar cita.',
 			why: `Lead comprometido en E4 con ${count} ${count === 1 ? 'propiedad compatible nueva' : 'propiedades compatibles nuevas'} fuera de su historial enviado.`,
 			recommendedExecution: 'whatsapp',
-			whatsappDraft: `Hola ${firstName}, te comparto ${count === 1 ? 'esta opción nueva que acaba de entrar y cumple' : `estas ${count} opciones que cumplen`} con lo que buscas:\n\n${linksBlock}\n\n¿Cuál te gustaría que agendemos para visitar?${sellPs}`,
+			whatsappDraft: `Hola ${firstName}, te comparto ${count === 1 ? 'esta opción nueva que acaba de entrar y cumple' : `estas ${count} opciones que cumplen`} con lo que buscas:\n\n${linksBlock}${s3Block}\n\n¿Cuál te gustaría que agendemos para visitar?${sellPs}`,
 			suggestedStageChange: 'NONE',
 			propertyIds,
 			propertyLinks,
@@ -733,7 +744,7 @@ export function buildCopilotoPrompt(
 		E2: candidate.e2Step === 'send_options'
 			? `Etapa E2 (Perfilamiento - Envío de opciones): enviar máx 3 propiedades compatibles con sus links exactos y avisar que mañana se le marcará para conocer impresiones. Datos opcionales aún faltantes en ficha: ${summary.missingProfileFields.join(', ') || 'ninguno'}.`
 			: `Etapa E2 (Perfilamiento - Llamada): llamar para conocer impresiones de las opciones y recabar datos faltantes (guía NO obligatoria: ${summary.missingProfileFields.join(', ') || 'perfil casi listo'}). Si no contesta, redactar WhatsApp breve para enviar al colgar.`,
-		E4: `Etapa E4 (Búsqueda Activa): enviar las propiedades compatibles proporcionadas (máx 3, todo el inventario priorizando propias MH, EasyBroker y Sinergias) con sus links exactos para provocar cita.${summary.askIfSellingProperty ? ' Además, agrega al final una posdata breve y amable preguntando si para esta compra también necesita vender alguna propiedad actual (captación).' : ''}`,
+		E4: `Etapa E4 (Búsqueda Activa): enviar las propiedades compatibles proporcionadas (máx 3, priorizando MH → EB → S1 → S2 → S3) con sus links exactos para provocar cita.${summary.askIfSellingProperty ? ' Además, agrega al final una posdata breve y amable preguntando si para esta compra también necesita vender alguna propiedad actual (captación).' : ''}`,
 		E3: 'Etapa E3 (Filtro / Reactivación): seguir el flujo unificado en 2 pasos (Paso 1 sin link -> 2 días -> Paso 2 con link /buscar).',
 		PAU: 'Etapa PAU (Chequeo Trimestral de Contacto Pausado): hace 3 meses el cliente dijo que de momento no buscaba. Redacta un WhatsApp breve, respetuoso y sin presión preguntando si ya retomó su búsqueda de casa o si seguimos en pausa. NO incluyas links ni presiones; el contacto permanece en pausa a menos que confirme que sí reinició. Canal: whatsapp. suggestedStageChange="NONE".'
 	};
@@ -755,12 +766,13 @@ export function buildCopilotoPrompt(
 			? getEffectiveBuscarUrl(candidate)
 			: candidate.e3FormUrl || '';
 
+	const s3NoticePrompt = getS3ColleagueNotice(candidate.matchedProperties);
 	const propsText =
 		candidate.matchedProperties.length > 0
 			? candidate.matchedProperties
 					.map(
 						(p, idx) =>
-							`${idx + 1}. [${p.public_id}] ${p.title} | $${p.price.toLocaleString('es-MX')} | Zona: ${p.zona || 'Chihuahua'} | Link: ${p.proposalUrl}`
+							`${idx + 1}. [${p.public_id}] ${p.title} | $${p.price.toLocaleString('es-MX')} | Zona: ${p.zona || 'Chihuahua'} | Origen: ${p.synergyLevel || p.procedencia || 'MH/EB'} | Link: ${p.proposalUrl}`
 					)
 					.join('\n')
 			: 'Ninguna';
@@ -796,7 +808,7 @@ ${summary.coldStep === 'step1_check' ? 'NO INCLUIR EN PASO 1 (reservar para Paso
 
 INSTRUCCIONES DE SALIDA:
 - Sé concreto, natural y directo (español de México).
-- En whatsappDraft: tono cercano, profesional, sin hashtags; si el paso es Paso 1 (>180d) NO incluyas ningún URL ni link; si hay links requeridos (PROPIEDADES o LINK HERRAMIENTA DE BÚSQUEDA en Paso 2 / E3), inclúyelos literalmente sin modificarlos.
+- En whatsappDraft: tono cercano, profesional, sin hashtags; si el paso es Paso 1 (>180d) NO incluyas ningún URL ni link; si hay links requeridos (PROPIEDADES o LINK HERRAMIENTA DE BÚSQUEDA en Paso 2 / E3), inclúyelos literalmente sin modificarlos.${s3NoticePrompt ? '\n- Aviso obligatorio de sinergia S3: incluye claramente en el texto que ' + (s3NoticePrompt.includes('algunas') ? 'algunas de estas propiedades son de compañeros con quienes hacemos sinergia.' : 'la(s) propiedad(es) S3 son de compañeros con quienes hacemos sinergia.') : ''}
 - Si etapa es E1 o E2 y "¿Cumple criterio de caída a E3?" es SÍ (y NO es Paso 1 >180d), pon suggestedStageChange="E3" y explícalo en "why".`;
 }
 

@@ -37,6 +37,7 @@
 		getProposalUrl,
 		ensureContactInProposalUrl,
 		getContactBadgeInfo,
+		isS3Property,
 		wasPropertySentToContact
 	} from '$lib/functions';
 	import { empresa } from '$lib/config/empresa';
@@ -537,6 +538,9 @@
 				propCheck[sig] && propCheck[sig].public_id
 					? getProposalUrl(propCheck[sig].public_id, contact)
 					: (propCheck[sig]?.public_url || 'No hay URL pública disponible para esta propiedad');
+			if (isS3Property(propCheck[sig])) {
+				msg += '\n\nNota: esta propiedad es de un compañero con quien hacemos sinergia.';
+			}
 			sendWhatsApp(tel, msg);
 
 			const sentPropertyId =
@@ -865,15 +869,19 @@
 			const contactPhone = contact.telephon || '';
 
 			let propUrl = '';
+			let activeProp: Property | null = null;
 			if (contact.publicUrl) {
 				propUrl = ensureContactInProposalUrl(contact.publicUrl, contact);
+				activeProp = property;
 			} else if (property && (property.public_id || property.public_url)) {
 				propUrl = property.public_id
 					? getProposalUrl(property.public_id, contact)
 					: (property.public_url || '');
+				activeProp = property;
 			} else {
 				const unsubscribe = propertyStore.subscribe((selectedProperty) => {
 					if (selectedProperty) {
+						activeProp = selectedProperty;
 						propUrl = selectedProperty.public_id
 							? getProposalUrl(selectedProperty.public_id, contact)
 							: (selectedProperty.public_url || '');
@@ -885,7 +893,10 @@
 			const saludo = contact.name 
 				? `Gracias por contactarnos ${contact.name}.` 
 				: 'Gracias por contactarnos.';
-			const mensajeNuevoContacto = `${saludo} Quedo al pendiente para saber que te pareció. Saludos ${empresa.agentName}.`;
+			const s3Extra = activeProp && isS3Property(activeProp)
+				? ' Esta propiedad es de un compañero con quien hacemos sinergia.'
+				: '';
+			const mensajeNuevoContacto = `${saludo}${s3Extra} Quedo al pendiente para saber que te pareció. Saludos ${empresa.agentName}.`;
 
 			commInpuyBinnacle = propUrl 
 				? `${propUrl}\n\n${mensajeNuevoContacto}` 

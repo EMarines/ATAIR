@@ -243,19 +243,53 @@ export function extractPropertyIdentifiers(prop: Partial<Property> | any): strin
 	return Array.from(unique);
 }
 
+export type SynergyLevel = 'S1' | 'S2' | 'S3' | null;
+
+export function getPropertySynergyLevel(prop: Partial<Property> | any): SynergyLevel {
+	if (!prop) return null;
+
+	const explicit = String(prop.synergyLevel || '').trim().toUpperCase();
+	if (explicit === 'S1' || explicit === 'S2' || explicit === 'S3') return explicit;
+
+	const proc = String(prop.procedencia || '').trim().toUpperCase();
+	if (proc === 'S1' || proc === 'S2' || proc === 'S3') return proc;
+
+	const label = String(prop.sourceName || prop.procedenciaNombre || '').toUpperCase();
+	if (label.includes('(S1)') || label.includes('SINERGIA 1')) return 'S1';
+	if (label.includes('(S2)') || label.includes('SINERGIA 2')) return 'S2';
+	if (label.includes('(S3)') || label.includes('SINERGIA 3')) return 'S3';
+
+	const ids = extractPropertyIdentifiers(prop).map((id) => id.toUpperCase());
+	if (ids.some((id) => id.startsWith('S1-'))) return 'S1';
+	if (ids.some((id) => id.startsWith('S2-'))) return 'S2';
+	if (ids.some((id) => id.startsWith('S3-'))) return 'S3';
+
+	return null;
+}
+
+export function isS3Property(prop: Partial<Property> | any): boolean {
+	return getPropertySynergyLevel(prop) === 'S3';
+}
+
+export function getS3ColleagueNotice(props: Array<Partial<Property> | any> = []): string {
+	const valid = Array.isArray(props) ? props.filter(Boolean) : [];
+	if (valid.length === 0) return '';
+	const s3Count = valid.filter((p) => isS3Property(p)).length;
+	if (s3Count === 0) return '';
+	if (s3Count === valid.length) {
+		return valid.length === 1
+			? 'Nota: esta propiedad es de un compañero con quien hacemos sinergia.'
+			: 'Nota: estas propiedades son de compañeros con quienes hacemos sinergia.';
+	}
+	return 'Nota: algunas de estas propiedades son de compañeros con quienes hacemos sinergia.';
+}
+
 export function isSynergyProperty(prop: Partial<Property> | any): boolean {
 	if (!prop) return false;
 	const source = normalizeMatchText(prop.source);
 	if (source === 'easybroker') return false;
 	if (source === 'synergy') return true;
-
-	const proc = String(prop.procedencia || '').trim().toUpperCase();
-	if (proc === 'S1' || proc === 'S2' || proc === 'S3') return true;
-
-	const ids = extractPropertyIdentifiers(prop).map((id) => id.toUpperCase());
-	if (ids.some((id) => id.startsWith('S1-') || id.startsWith('S2-') || id.startsWith('S3-'))) {
-		return true;
-	}
+	if (getPropertySynergyLevel(prop) !== null) return true;
 
 	return prop.isOwn === false && source !== 'direct';
 }
@@ -264,11 +298,19 @@ export function isSynergyProperty(prop: Partial<Property> | any): boolean {
  * Prioridad comercial de inventario para recomendaciones:
  * 1 = Propias Match Home (MH / direct / isOwn)
  * 2 = EasyBroker (EB / source easybroker)
- * 3 = Sinergias (S1 / S2 / S3)
+ * 3 = Sinergia 1 (S1: publicable, sin marca de agua)
+ * 4 = Sinergia 2 (S2: no publicable, sin marca de agua)
+ * 5 = Sinergia 3 (S3: no publicar, con marca de agua)
+ * 6 = Sinergia genérica sin nivel
  */
 export function getPropertyInventoryPriority(prop: Partial<Property> | any): number {
-	if (!prop) return 3;
-	if (isSynergyProperty(prop)) return 3;
+	if (!prop) return 6;
+
+	const synergyLevel = getPropertySynergyLevel(prop);
+	if (synergyLevel === 'S1') return 3;
+	if (synergyLevel === 'S2') return 4;
+	if (synergyLevel === 'S3') return 5;
+	if (isSynergyProperty(prop)) return 6;
 
 	const source = normalizeMatchText(prop.source);
 	const proc = String(prop.procedencia || '').trim().toUpperCase();
@@ -602,7 +644,7 @@ export function matchPropertiesForContact(
 			? getSentPropertyIdsForContact(contact, options.binnacles || [])
 			: null;
 
-	const prioritizeInventory = options.prioritizeInventory ?? !options.synergyOnly;
+	const prioritizeInventory = options.prioritizeInventory ?? true;
 	const scored: Array<{
 		property: Property;
 		inventoryPriority: number;
@@ -916,8 +958,8 @@ export function findPropertiesInPriceRangeForContact(
 	}
 
 	scored.sort((a, b) => {
-		if (b.score !== a.score) return b.score - a.score;
 		if (a.inventoryPriority !== b.inventoryPriority) return a.inventoryPriority - b.inventoryPriority;
+		if (b.score !== a.score) return b.score - a.score;
 		if (a.priceDiff !== b.priceDiff) return a.priceDiff - b.priceDiff;
 		return b.createdAtMs - a.createdAtMs;
 	});

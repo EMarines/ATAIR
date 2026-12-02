@@ -8,11 +8,14 @@ export {
 	filterContactsByCriteria,
 	findPropertiesInPriceRangeForContact,
 	getPropertyInventoryPriority,
+	getPropertySynergyLevel,
+	getS3ColleagueNotice,
 	getSentContactIdsForProperty,
 	getSentPropertyIdsForContact,
 	hasRecentPropertySend,
 	isAvailableProperty,
 	isPropertySendBinnacle,
+	isS3Property,
 	isSynergyProperty,
 	matchContactsForProperty,
 	matchPropertiesForContact,
@@ -64,7 +67,8 @@ export type {
 	ContactMatchOptions,
 	MatchEvaluation,
 	PriceRangeMatchOptions,
-	PropertyMatchOptions
+	PropertyMatchOptions,
+	SynergyLevel
 } from './propertyMatching';
 export { sortBinnacle } from './sort';
 export { mosRange } from './rangeValue';

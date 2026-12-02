@@ -176,11 +176,11 @@ export function getContactBadgeInfo(cont: Contact | null | undefined): ContactBa
 
 		switch (code) {
 			case 'S1':
-				return { isAgent: true, shape: 'square', text: 'S1', color: '#10b981', tooltip: `${roleLabel} - Sinergia 1 (S1)` };
+				return { isAgent: true, shape: 'square', text: 'S1', color: '#10b981', tooltip: `${roleLabel} - Sinergia 1 (Publicable · Sin marca de agua)` };
 			case 'S2':
-				return { isAgent: true, shape: 'square', text: 'S2', color: '#06b6d4', tooltip: `${roleLabel} - Sinergia 2 (S2)` };
+				return { isAgent: true, shape: 'square', text: 'S2', color: '#06b6d4', tooltip: `${roleLabel} - Sinergia 2 (No publicable · Sin marca de agua)` };
 			case 'S3':
-				return { isAgent: true, shape: 'square', text: 'S3', color: '#f59e0b', tooltip: `${roleLabel} - Sinergia 3 (S3)` };
+				return { isAgent: true, shape: 'square', text: 'S3', color: '#f59e0b', tooltip: `${roleLabel} - Sinergia 3 (No publicar · Con marca de agua)` };
 			case 'MH':
 				return { isAgent: true, shape: 'square', text: 'MH', color: '#6366f1', tooltip: `${roleLabel} - Directa Match Home` };
 			default:
