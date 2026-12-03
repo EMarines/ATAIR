@@ -835,13 +835,14 @@ export function planCopilotoCandidates(
 		const activity = getContactActivitySnapshot(contact, contactBinnacles, existingTodos);
 		const createdAtMs = getContactCreatedAtMs((contact as any).createdAt);
 
-		// E4 (Búsqueda Activa): todo el inventario compatible no enviado, con prioridad MH -> EB -> Sinergias,
-		// respetando enfriamiento de 48h tras último toque salvo respuesta entrante del lead.
+		// E4 (Búsqueda Activa): todo el inventario compatible no enviado, con prioridad MH -> EB -> Sinergias.
+		// Enfriamiento diario de 20h para E4 (fast-track inmediato si responde; el envío manual desde ficha de propiedad recién subida rompe la regla).
 		if (within2y && badge.text === 'E4') {
+			const e4CooldownMs = Math.min(gracePeriodMs, 20 * 3600_000);
 			if (
 				!activity.hasUnansweredInbound &&
 				activity.lastTouchMs > 0 &&
-				nowMs - activity.lastTouchMs < gracePeriodMs
+				nowMs - activity.lastTouchMs < e4CooldownMs
 			) {
 				skippedGracePeriod++;
 				continue;
