@@ -1,9 +1,12 @@
 import type { Binnacle } from '$lib/types';
 import {
 	E1_E2_MAX_MS,
+	POST_STEP2_INACTIVE_DAYS,
+	UNANSWERED_TOUCH_DAYS_TO_INACTIVE,
 	evaluateColdReactivationState,
 	type CopilotoCandidate,
 	type CopilotoColdStep,
+	type CopilotoInactiveTrigger,
 	type CopilotoStage
 } from './copilotoPlanner';
 import { getContactCreatedAtMs } from './contactBadge';
@@ -24,6 +27,8 @@ export interface BinnacleSummary {
 	isUnifiedE3Flow: boolean;
 	isColdOver180Days: boolean;
 	coldStep?: CopilotoColdStep;
+	inactiveTrigger?: CopilotoInactiveTrigger;
+	unansweredOutboundDays: number;
 	repliedToStep1: boolean;
 	missingProfileFields: string[];
 	askIfSellingProperty: boolean;
@@ -245,6 +250,10 @@ export function summarizeContactBinnacles(
 	let isUnifiedE3Flow = Boolean(coldState?.isUnifiedE3Flow && coldState?.coldStep);
 	let isColdOver180Days = Boolean(coldState?.isColdOver180Days && coldState?.coldStep);
 	let coldStep: CopilotoColdStep | undefined = coldState?.coldStep ?? candidate.coldStep;
+	const inactiveTrigger: CopilotoInactiveTrigger | undefined =
+		coldState?.inactiveTrigger ?? candidate.inactiveTrigger;
+	const unansweredOutboundDays =
+		coldState?.unansweredOutboundDays ?? candidate.unansweredOutboundDays ?? 0;
 	let repliedToStep1 = Boolean(coldState?.repliedToStep1 || candidate.repliedToStep1);
 
 	if (isColdEligibleStage && candidate.coldStep) {
@@ -290,6 +299,8 @@ export function summarizeContactBinnacles(
 		isUnifiedE3Flow,
 		isColdOver180Days,
 		coldStep,
+		inactiveTrigger,
+		unansweredOutboundDays,
 		repliedToStep1,
 		missingProfileFields,
 		askIfSellingProperty,
@@ -408,17 +419,25 @@ export function buildFallbackCopilotoCard(
 				: 'hace más de 30 días';
 
 		if (summary.coldStep === 'post_step2_inactive') {
+			const isTouchLimit = summary.inactiveTrigger === 'unanswered_touches';
 			return {
 				contactId: candidate.contactId,
 				fullName: candidate.fullName,
 				telephon: candidate.telephon,
 				stage: candidate.stage,
 				priority: candidate.priority,
-				taskTitle: `🚫 ${candidate.stage} · Depurar a Inactivo (IN) — ${candidate.fullName}`.slice(0, 75),
-				action: `Pasar a ${candidate.fullName} a Etapa 8 · Inactivo (IN) o intentar último toque tras 7+ días del link /buscar sin respuesta.`,
+				taskTitle: (isTouchLimit
+					? `🚫 ${candidate.stage} · Cambiar a Inactivo (IN) — ${candidate.fullName}`
+					: `🚫 ${candidate.stage} · Depurar a Inactivo (IN) — ${candidate.fullName}`
+				).slice(0, 75),
+				action: isTouchLimit
+					? `Cambiar a ${candidate.fullName} a Etapa 8 · Inactivo (IN) (${summary.unansweredOutboundDays} días con toques salientes y 0 respuestas).`
+					: `Pasar a ${candidate.fullName} a Etapa 8 · Inactivo (IN) o intentar último toque tras ${POST_STEP2_INACTIVE_DAYS}+ días del link /buscar sin respuesta.`,
 				objective:
 					'Depurar cartera fría para enfocarse solo en prospectos activos; si más adelante vuelve a escribir o llena el link, se reactiva.',
-				why: `Pasaron 7 o más días desde el Paso 2 con el link /buscar sin respuesta ni registro en el formulario.`,
+				why: isTouchLimit
+					? `Acumula ${summary.unansweredOutboundDays} días distintos de seguimiento saliente sin respuesta (regla >=${UNANSWERED_TOUCH_DAYS_TO_INACTIVE} días). Conviene depurarlo a Inactivo (IN).`
+					: `Pasaron ${POST_STEP2_INACTIVE_DAYS} o más días desde el Paso 2 con el link /buscar sin respuesta ni registro en el formulario.`,
 				recommendedExecution: 'whatsapp',
 				whatsappDraft: `Hola ${firstName}, como no recibí respuesta dejo en pausa las notificaciones para no molestarte. Si en algún momento retomas tu búsqueda de casa, con mucho gusto aquí tienes el link para enviarte justo lo que necesites:\n\n${e3FormUrl}`,
 				suggestedStageChange: 'IN',
@@ -473,7 +492,7 @@ export function buildFallbackCopilotoCard(
 				taskTitle: `🔗 ${badgeTag} · Paso 2: Enviar link a ${candidate.fullName}`.slice(0, 75),
 				action: `Enviar segundo toque (Paso 2) a ${candidate.fullName} con el link de la herramienta de búsqueda rápida.`,
 				objective:
-					'Segunda oportunidad tras 2 días sin respuesta: si llena el link sube automático a E4; si tampoco responde en 7 días, pasa a Inactivo (IN).',
+					`Segunda oportunidad tras 2 días sin respuesta: si llena el link sube automático a E4; si tampoco responde en ${POST_STEP2_INACTIVE_DAYS} días, pasa a Inactivo (IN).`,
 				why: `Lead en ${badgeTag}: pasaron 2 o más días sin respuesta al Paso 1. Se envía el Paso 2 con el link directo.`,
 				recommendedExecution: 'whatsapp',
 				whatsappDraft: `Hola ${firstName}, te envío el link para que nos digas qué características tiene la casa de tus sueños y poder buscártela:\n\n${e3FormUrl}`,
@@ -753,7 +772,9 @@ export function buildCopilotoPrompt(
 		(summary.isUnifiedE3Flow || summary.isColdOver180Days) &&
 		(candidate.stage === 'E1' || candidate.stage === 'E2' || candidate.stage === 'E3')
 			? summary.coldStep === 'post_step2_inactive'
-				? 'REGLA E3 POST-PASO 2 (>=7 DÍAS SIN RESPUESTA): ya pasaron 7 o más días desde que se envió el link /buscar en Paso 2 sin respuesta ni registro. Sugiere pasar a Etapa 8 · Inactivo (suggestedStageChange="IN") y redacta un WhatsApp corto de cierre cordial con el link por si retoma después.'
+				? summary.inactiveTrigger === 'unanswered_touches'
+					? `REGLA DE DEPURACIÓN A INACTIVO (>=${UNANSWERED_TOUCH_DAYS_TO_INACTIVE} DÍAS DE TOQUES SIN RESPUESTA): el prospecto acumula ${summary.unansweredOutboundDays} días distintos de seguimiento saliente sin contestar. DEBES sugerir obligatoriamente pasar a Etapa 8 · Inactivo (suggestedStageChange="IN") y redactar un WhatsApp breve de cierre cordial con el link por si retoma después.`
+					: `REGLA E3 POST-PASO 2 (>=${POST_STEP2_INACTIVE_DAYS} DÍAS SIN RESPUESTA): ya pasaron ${POST_STEP2_INACTIVE_DAYS} o más días desde que se envió el link /buscar en Paso 2 sin respuesta ni registro. DEBES sugerir obligatoriamente pasar a Etapa 8 · Inactivo (suggestedStageChange="IN") y redactar un WhatsApp corto de cierre cordial con el link por si retoma después.`
 				: summary.coldStep === 'step2_send_link'
 					? summary.repliedToStep1
 						? 'REGLA PRIORITARIA E3 - PASO 2 (EL LEAD RESPONDIÓ AL PASO 1): el prospecto acaba de responder al primer mensaje. Hoy debes reaccionar rápido por WhatsApp enviándole el link literal /buscar para que indique qué características tiene la casa de sus sueños y poder buscársela (sube automático a E4). Canal: whatsapp.'
@@ -892,7 +913,12 @@ export async function analyzeCandidateWithGemini(
 					candidate,
 					summary
 				),
-				suggestedStageChange: summary.coldStep === 'step1_check' ? 'NONE' : suggestedStage,
+				suggestedStageChange:
+					summary.coldStep === 'step1_check'
+						? 'NONE'
+						: summary.coldStep === 'post_step2_inactive'
+							? 'IN'
+							: suggestedStage,
 				usedFallback: false
 			};
 		} catch {

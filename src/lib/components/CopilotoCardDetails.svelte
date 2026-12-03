@@ -474,7 +474,7 @@
 					{#if meta.repliedToStep1}
 						🔥 Respondió Paso 1 · Enviar link
 					{:else if meta.coldStep === 'post_step2_inactive'}
-						🚫 Post-Paso 2 (+7d) · Depurar a IN
+						🚫 Depurar a Inactivo (IN)
 					{:else if meta.coldStep === 'step2_send_link'}
 						🔗 {meta.isColdOver180Days ? '>180d' : 'E3'} · Paso 2/2 (Con link)
 					{:else if meta.isColdOver180Days}

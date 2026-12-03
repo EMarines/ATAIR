@@ -12,6 +12,7 @@ import { getProposalUrl } from './urlUtils';
 
 export type CopilotoStage = 'E1' | 'E2' | 'E3' | 'E4' | 'PAU';
 export type CopilotoColdStep = 'step1_check' | 'step2_send_link' | 'post_step2_inactive';
+export type CopilotoInactiveTrigger = 'unanswered_touches' | 'post_step2';
 
 export const COLD_REACTIVATION_DAYS = 180;
 export const COLD_REACTIVATION_MS = COLD_REACTIVATION_DAYS * 86_400_000;
@@ -21,8 +22,9 @@ export const E1_E2_MAX_DAYS = 30;
 export const E1_E2_MAX_MS = E1_E2_MAX_DAYS * 86_400_000;
 export const CALL_RETRY_WAIT_HOURS = 48;
 export const CALL_RETRY_WAIT_MS = CALL_RETRY_WAIT_HOURS * 3600_000;
-export const POST_STEP2_INACTIVE_DAYS = 7;
+export const POST_STEP2_INACTIVE_DAYS = 6;
 export const POST_STEP2_INACTIVE_MS = POST_STEP2_INACTIVE_DAYS * 86_400_000;
+export const UNANSWERED_TOUCH_DAYS_TO_INACTIVE = 5;
 export const PAUSE_CHECKIN_DAYS = 90;
 export const PAUSE_CHECKIN_MS = PAUSE_CHECKIN_DAYS * 86_400_000;
 
@@ -30,6 +32,8 @@ export interface ColdReactivationState {
 	isUnifiedE3Flow: boolean;
 	isColdOver180Days: boolean;
 	coldStep?: CopilotoColdStep;
+	inactiveTrigger?: CopilotoInactiveTrigger;
+	unansweredOutboundDays?: number;
 	repliedToStep1: boolean;
 	waitingForStep2: boolean;
 	waitingAfterStep2: boolean;
@@ -47,6 +51,14 @@ export interface ContactActivitySnapshot {
 	lastCallMs: number | null;
 	completedCopilotoCountWithoutReply: number;
 	lastCompletedSendOptionsMs: number | null;
+	unansweredOutboundDays: number;
+}
+
+export function normalizePhoneKey(raw: unknown): string {
+	const digits = String(raw ?? '').replace(/\D/g, '');
+	if (digits.length >= 10) return digits.slice(-10);
+	if (digits.length >= 7) return digits;
+	return '';
 }
 
 function normalizeActionText(raw: unknown): string {
@@ -59,27 +71,69 @@ function normalizeActionText(raw: unknown): string {
 
 export function isColdStep1Binnacle(entry: Binnacle): boolean {
 	const act = normalizeActionText(entry?.action);
-	return (
+	if (
 		act.includes('reactivacion >180d paso 1') ||
 		act.includes('reactivacion e3 paso 1') ||
 		act.includes('reactivacion paso 1')
+	) {
+		return true;
+	}
+	if (isInboundBinnacleEntry(entry)) return false;
+	const com = normalizeActionText((entry as any)?.comment || (entry as any)?.summary || (entry as any)?.content || '');
+	return (
+		com.includes('herramienta rapida') &&
+		!com.includes('/buscar') &&
+		(com.includes('te interesa') || com.includes('que te la comparta') || com.includes('30 seg'))
 	);
 }
 
 export function isColdStep2Binnacle(entry: Binnacle): boolean {
 	const act = normalizeActionText(entry?.action);
-	return (
+	if (
 		act.includes('reactivacion >180d paso 2') ||
 		act.includes('reactivacion e3 paso 2') ||
 		act.includes('reactivacion paso 2') ||
 		act.includes('link /buscar (copiloto)')
-	);
+	) {
+		return true;
+	}
+	if (isInboundBinnacleEntry(entry)) return false;
+	const com = normalizeActionText((entry as any)?.comment || (entry as any)?.summary || (entry as any)?.content || '');
+	return com.includes('/buscar?c=') || com.includes('matchhome.vercel.app/buscar');
 }
 
 function isInboundBinnacleEntry(entry: Binnacle): boolean {
+	if (entry?.direction === 'inbound') return true;
 	const act = normalizeActionText(entry?.action);
 	if (act.includes('sin respuesta') || act.includes('no contesto')) return false;
 	return act.includes('whatsapp recibido') || act.includes('respuesta') || act.includes('inbound');
+}
+
+function isOutboundContactTouchBinnacle(entry: Binnacle): boolean {
+	if (isInboundBinnacleEntry(entry)) return false;
+	const act = normalizeActionText(entry?.action);
+	if (
+		act.includes('se agrego') ||
+		act.includes('nota agregada') ||
+		act.includes('cambio de etapa') ||
+		act.includes('contacto pausado') ||
+		act.includes('contacto reactivado') ||
+		act.includes('contacto inactivo')
+	) {
+		return false;
+	}
+	if (entry?.direction === 'outbound') return true;
+	return (
+		act.includes('whatsapp') ||
+		act.includes('propiedad enviada') ||
+		act.includes('llamada') ||
+		act.includes('call') ||
+		act.includes('reactivacion') ||
+		act.includes('formulario e3') ||
+		act.includes('correo') ||
+		act.includes('email') ||
+		act.includes('sms')
+	);
 }
 
 function isCallBinnacleEntry(entry: Binnacle): boolean {
@@ -149,11 +203,15 @@ export function getContactActivitySnapshot(
 	let callsWithoutReply = 0;
 	let lastCallMs: number | null = null;
 	const callBinnacleDateKeys = new Set<string>();
+	const outboundTouchDateKeys = new Set<string>();
 	for (const b of contactBinnacles || []) {
 		if (contactId && b?.to && String(b.to).trim() !== contactId) continue;
 		const ms = getContactCreatedAtMs((b as any)?.date ?? (b as any)?.createdAt) ?? 0;
 		if (lastInboundMs > 0 && ms > 0 && ms <= lastInboundMs) continue;
 		if (isInboundBinnacleEntry(b)) continue;
+		if (ms > 0 && isOutboundContactTouchBinnacle(b)) {
+			outboundTouchDateKeys.add(getChihuahuaDateKey(ms));
+		}
 		if (isCallBinnacleEntry(b)) {
 			callsWithoutReply++;
 			if (ms > 0) {
@@ -183,6 +241,10 @@ export function getContactActivitySnapshot(
 			if (lastInboundMs > 0 && doneMs > 0 && doneMs <= lastInboundMs) continue;
 
 			completedCopilotoCountWithoutReply++;
+			const touchKey = doneMs > 0 ? getChihuahuaDateKey(doneMs) : String(meta?.runDate || '').trim();
+			if (touchKey) {
+				outboundTouchDateKeys.add(touchKey);
+			}
 
 			const isSendOptionsTodo =
 				meta?.e1Step === 'send_options' ||
@@ -221,7 +283,8 @@ export function getContactActivitySnapshot(
 		callsWithoutReply,
 		lastCallMs,
 		completedCopilotoCountWithoutReply,
-		lastCompletedSendOptionsMs
+		lastCompletedSendOptionsMs,
+		unansweredOutboundDays: outboundTouchDateKeys.size
 	};
 }
 
@@ -303,6 +366,31 @@ export function evaluateColdReactivationState(
 			? nowMs - latestTouchWithCreatedMs > COLD_REACTIVATION_MS
 			: true;
 
+	// 0. Regla Opción A: 5 o más días distintos de toques salientes sin ninguna respuesta -> sugerir Inactivo (IN)
+	const repliedAfterRecentStep1 =
+		lastStep1Ms !== null &&
+		nowMs - lastStep1Ms <= 30 * 86_400_000 &&
+		activity.lastInboundMs > lastStep1Ms;
+	if (
+		activity.unansweredOutboundDays >= UNANSWERED_TOUCH_DAYS_TO_INACTIVE &&
+		!activity.hasUnansweredInbound &&
+		!repliedAfterRecentStep1
+	) {
+		return {
+			isUnifiedE3Flow: true,
+			isColdOver180Days: isOver180Days,
+			coldStep: 'post_step2_inactive',
+			inactiveTrigger: 'unanswered_touches',
+			unansweredOutboundDays: activity.unansweredOutboundDays,
+			repliedToStep1: false,
+			waitingForStep2: false,
+			waitingAfterStep2: false,
+			daysSinceLastTouch,
+			lastStep1Ms,
+			lastStep2Ms
+		};
+	}
+
 	// 1. ¿Hay un Paso 1 activo pendiente de Paso 2? (dentro de los últimos 30 días y sin Paso 2 posterior)
 	const hasPendingStep1 =
 		lastStep1Ms !== null &&
@@ -319,6 +407,7 @@ export function evaluateColdReactivationState(
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
 				coldStep: 'step2_send_link',
+				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: true,
 				waitingForStep2: false,
 				waitingAfterStep2: false,
@@ -332,6 +421,7 @@ export function evaluateColdReactivationState(
 			return {
 				isUnifiedE3Flow: false,
 				isColdOver180Days: false,
+				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: true,
 				waitingForStep2: false,
 				waitingAfterStep2: false,
@@ -346,6 +436,7 @@ export function evaluateColdReactivationState(
 			return {
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
+				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: false,
 				waitingForStep2: true,
 				waitingAfterStep2: false,
@@ -359,6 +450,7 @@ export function evaluateColdReactivationState(
 			isUnifiedE3Flow: true,
 			isColdOver180Days: isOver180Days,
 			coldStep: 'step2_send_link',
+			unansweredOutboundDays: activity.unansweredOutboundDays,
 			repliedToStep1: false,
 			waitingForStep2: false,
 			waitingAfterStep2: false,
@@ -368,7 +460,7 @@ export function evaluateColdReactivationState(
 		};
 	}
 
-	// 2. ¿Ya se envió Paso 2 recientemente (últimos 45 días) sin respuesta posterior? -> esperar 7d y luego proponer IN
+	// 2. ¿Ya se envió Paso 2 recientemente (últimos 45 días) sin respuesta posterior? -> esperar 6d y luego proponer IN
 	if (lastStep2Ms !== null && nowMs - lastStep2Ms <= 45 * 86_400_000) {
 		const repliedAfterStep2 = activity.lastInboundMs > lastStep2Ms;
 		if (!repliedAfterStep2) {
@@ -376,6 +468,7 @@ export function evaluateColdReactivationState(
 				return {
 					isUnifiedE3Flow: true,
 					isColdOver180Days: isOver180Days,
+					unansweredOutboundDays: activity.unansweredOutboundDays,
 					repliedToStep1: false,
 					waitingForStep2: false,
 					waitingAfterStep2: true,
@@ -389,6 +482,8 @@ export function evaluateColdReactivationState(
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
 				coldStep: 'post_step2_inactive',
+				inactiveTrigger: 'post_step2',
+				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: false,
 				waitingForStep2: false,
 				waitingAfterStep2: false,
@@ -405,6 +500,7 @@ export function evaluateColdReactivationState(
 			isUnifiedE3Flow: true,
 			isColdOver180Days: isOver180Days,
 			coldStep: 'step1_check',
+			unansweredOutboundDays: activity.unansweredOutboundDays,
 			repliedToStep1: false,
 			waitingForStep2: false,
 			waitingAfterStep2: false,
@@ -417,6 +513,7 @@ export function evaluateColdReactivationState(
 	return {
 		isUnifiedE3Flow: false,
 		isColdOver180Days: false,
+		unansweredOutboundDays: activity.unansweredOutboundDays,
 		repliedToStep1: false,
 		waitingForStep2: false,
 		waitingAfterStep2: false,
@@ -466,6 +563,8 @@ export interface CopilotoCandidate {
 	e2Step?: 'send_options' | 'followup_call';
 	isColdOver180Days?: boolean;
 	coldStep?: CopilotoColdStep;
+	inactiveTrigger?: CopilotoInactiveTrigger;
+	unansweredOutboundDays?: number;
 	repliedToStep1?: boolean;
 	hasUnansweredInbound?: boolean;
 	daysSinceLastTouch?: number | null;
@@ -644,6 +743,8 @@ function buildCandidateRecord(
 		e2Step?: 'send_options' | 'followup_call';
 		isColdOver180Days?: boolean;
 		coldStep?: CopilotoColdStep;
+		inactiveTrigger?: CopilotoInactiveTrigger;
+		unansweredOutboundDays?: number;
 		repliedToStep1?: boolean;
 		hasUnansweredInbound?: boolean;
 		daysSinceLastTouch?: number | null;
@@ -688,6 +789,8 @@ function buildCandidateRecord(
 		e2Step: extra?.e2Step,
 		isColdOver180Days: extra?.isColdOver180Days,
 		coldStep: extra?.coldStep,
+		inactiveTrigger: extra?.inactiveTrigger,
+		unansweredOutboundDays: extra?.unansweredOutboundDays,
 		repliedToStep1: extra?.repliedToStep1,
 		hasUnansweredInbound: extra?.hasUnansweredInbound,
 		daysSinceLastTouch: extra?.daysSinceLastTouch,
@@ -753,8 +856,16 @@ export function planCopilotoCandidates(
 		? Math.max(1, Math.round(baseMaxTotal * effectiveScale))
 		: baseMaxTotal;
 
-	// Idempotencia diaria: excluir leads con tarjeta abierta o ya procesados hoy
+	// Idempotencia diaria y por teléfono: excluir leads (y fichas duplicadas del mismo teléfono) con tarjeta abierta o ya procesados hoy
+	const contactPhoneById = new Map<string, string>();
+	for (const c of contacts || []) {
+		if (!c?.id) continue;
+		const phoneKey = normalizePhoneKey(c.telephon);
+		if (phoneKey) contactPhoneById.set(String(c.id).trim(), phoneKey);
+	}
+
 	const blockedContactIds = new Set<string>();
+	const blockedPhones = new Set<string>();
 	let e3AlreadyToday = 0;
 
 	for (const todo of existingTodos || []) {
@@ -769,6 +880,8 @@ export function planCopilotoCandidates(
 		}
 		if (cid && (!isDone || todoRunDate === runDate)) {
 			blockedContactIds.add(cid);
+			const phoneKey = normalizePhoneKey(meta?.telephon) || contactPhoneById.get(cid) || '';
+			if (phoneKey) blockedPhones.add(phoneKey);
 		}
 	}
 
@@ -799,10 +912,11 @@ export function planCopilotoCandidates(
 
 		// Chequeo trimestral de contactos PAUSADOS (isActive=false, inactiveReason='pausado', reactivateAt <= hoy):
 		// Se les envía un mensaje preguntando si retomaron búsqueda, manteniéndolos pausados hasta confirmación.
+		const contactPhoneKey = normalizePhoneKey(contact.telephon);
 		const pausedCheck = isPausedDueForCheckIn(contact, nowMs);
 		if (pausedCheck.due) {
 			if (isNonBuyerRoleOrInvalidPhone(contact)) continue;
-			if (blockedContactIds.has(contact.id)) {
+			if (blockedContactIds.has(contact.id) || (contactPhoneKey && blockedPhones.has(contactPhoneKey))) {
 				skippedAlreadyOpenOrToday++;
 				continue;
 			}
@@ -823,7 +937,7 @@ export function planCopilotoCandidates(
 
 		if (isProtectedOrNonBuyer(contact)) continue;
 
-		if (blockedContactIds.has(contact.id)) {
+		if (blockedContactIds.has(contact.id) || (contactPhoneKey && blockedPhones.has(contactPhoneKey))) {
 			skippedAlreadyOpenOrToday++;
 			continue;
 		}
@@ -882,12 +996,14 @@ export function planCopilotoCandidates(
 		const isE1OrE2ToE3 =
 			(badge.text === 'E1' || badge.text === 'E2') &&
 			(isOver30Days ||
-				((activity.callsWithoutReply >= 2 || activity.completedCopilotoCountWithoutReply >= 3) &&
+				((activity.callsWithoutReply >= 2 ||
+					activity.completedCopilotoCountWithoutReply >= 3 ||
+					activity.unansweredOutboundDays >= UNANSWERED_TOUCH_DAYS_TO_INACTIVE) &&
 					!activity.hasUnansweredInbound));
 		const forceE3Flow = !within2y || badge.text === 'E3' || isE1OrE2ToE3;
 		const effectiveStage = !within2y ? 'E3' : badge.text;
 
-		// Regla unificada E3 (aplica a todo E3, E1/E2 >30d o >=2 llam. sin respuesta, y >180d)
+		// Regla unificada E3 (aplica a todo E3, E1/E2 >30d / >=2 llam. / >=5 días sin respuesta, y >180d)
 		const coldState =
 			effectiveStage === 'E1' || effectiveStage === 'E2' || effectiveStage === 'E3'
 				? evaluateColdReactivationState(contact, contactBinnacles, existingTodos, nowMs, {
@@ -896,7 +1012,7 @@ export function planCopilotoCandidates(
 				: null;
 
 		if (coldState?.waitingForStep2 || coldState?.waitingAfterStep2) {
-			// Dentro de ventana de espera (48h tras Paso 1 o 7d tras Paso 2)
+			// Dentro de ventana de espera (48h tras Paso 1 o 6d tras Paso 2)
 			skippedGracePeriod++;
 			continue;
 		}
@@ -923,6 +1039,8 @@ export function planCopilotoCandidates(
 				? {
 						isColdOver180Days: coldState.isColdOver180Days,
 						coldStep: coldState.coldStep,
+						inactiveTrigger: coldState.inactiveTrigger,
+						unansweredOutboundDays: coldState.unansweredOutboundDays,
 						repliedToStep1: coldState.repliedToStep1,
 						hasUnansweredInbound: activity.hasUnansweredInbound,
 						daysSinceLastTouch: coldState.daysSinceLastTouch,
@@ -1163,29 +1281,53 @@ export function planCopilotoCandidates(
 	e4List.sort(byFairRotation);
 	e3RecentPool.sort(byFairRotation);
 	e3ColdPool.sort(byFairRotation);
+	pausedDuePool.sort((a, b) => (a.pausedReactivateAt ?? 0) - (b.pausedReactivateAt ?? 0));
+
+	// Deduplicar fichas repetidas con el mismo teléfono en orden estricto de prioridad:
+	// E4 -> E2 -> E1 ayer -> E1 anterior -> PAU -> E3 reciente -> E3 frío
+	const claimedPhones = new Set<string>();
+	const dedupePoolByPhone = (list: CopilotoCandidate[]): CopilotoCandidate[] => {
+		const unique: CopilotoCandidate[] = [];
+		for (const item of list) {
+			const pk = normalizePhoneKey(item.telephon);
+			if (pk) {
+				if (claimedPhones.has(pk)) continue;
+				claimedPhones.add(pk);
+			}
+			unique.push(item);
+		}
+		return unique;
+	};
+
+	const uniqueE4List = dedupePoolByPhone(e4List);
+	const uniqueE2List = dedupePoolByPhone(e2List);
+	const uniqueE1YesterdayList = dedupePoolByPhone(e1YesterdayList);
+	const uniqueE1OlderList = dedupePoolByPhone(e1OlderList);
+	const uniquePausedDuePool = dedupePoolByPhone(pausedDuePool);
+	const uniqueE3RecentPool = dedupePoolByPhone(e3RecentPool);
+	const uniqueE3ColdPool = dedupePoolByPhone(e3ColdPool);
 
 	// Selección de E1 bajo regla canónica:
 	// "todos los del dia anterior y si son menos de 7, completar 14 con los mas viejos, empezando con los mas recientes."
 	let selectedE1: CopilotoCandidate[] = [];
 	if (isRefill) {
-		const e1Combined = [...e1YesterdayList, ...e1OlderList];
+		const e1Combined = [...uniqueE1YesterdayList, ...uniqueE1OlderList];
 		selectedE1 = e1Combined.slice(0, e1Quota);
 	} else {
-		if (e1YesterdayList.length < 7) {
-			selectedE1 = [...e1YesterdayList];
+		if (uniqueE1YesterdayList.length < 7) {
+			selectedE1 = [...uniqueE1YesterdayList];
 			const neededFromOlder = Math.max(0, e1Quota - selectedE1.length);
-			selectedE1.push(...e1OlderList.slice(0, neededFromOlder));
+			selectedE1.push(...uniqueE1OlderList.slice(0, neededFromOlder));
 		} else {
-			selectedE1 = [...e1YesterdayList];
+			selectedE1 = [...uniqueE1YesterdayList];
 		}
 	}
 
-	const selectedE4 = e4List.slice(0, e4Quota);
-	const selectedE2 = e2List.slice(0, e2Quota);
-	const e3Pool = [...e3RecentPool, ...e3ColdPool];
+	const selectedE4 = uniqueE4List.slice(0, e4Quota);
+	const selectedE2 = uniqueE2List.slice(0, e2Quota);
+	const e3Pool = [...uniqueE3RecentPool, ...uniqueE3ColdPool];
 	const selectedE3 = e3Pool.slice(0, e3Quota);
-	pausedDuePool.sort((a, b) => (a.pausedReactivateAt ?? 0) - (b.pausedReactivateAt ?? 0));
-	const selectedPau = pausedDuePool.slice(0, pauQuota);
+	const selectedPau = uniquePausedDuePool.slice(0, pauQuota);
 
 	// Intercalación balanceada (Round-Robin): E4 -> E2 -> E1 -> PAU -> E3
 	const candidates: CopilotoCandidate[] = [];
