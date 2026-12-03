@@ -56,7 +56,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			Number.isFinite(body.gracePeriodHours) &&
 			body.gracePeriodHours >= 0
 				? body.gracePeriodHours
-				: 20;
+				: 48;
 		const isRefill = typeof body?.isRefill === 'boolean' ? body.isRefill : undefined;
 		const refillScale =
 			typeof body?.refillScale === 'number' &&
@@ -68,7 +68,7 @@ export const POST: RequestHandler = async ({ request }) => {
 		const [contactsSnap, propertiesSnap, binnaclesSnap, todosSnap] = await Promise.all([
 			getDocs(collection(db, 'contacts')),
 			getDocs(collection(db, 'properties')),
-			getDocs(query(collection(db, 'binnacles'), orderBy('date', 'desc'), limit(800))),
+			getDocs(query(collection(db, 'binnacles'), orderBy('date', 'desc'), limit(2500))),
 			getDocs(collection(db, 'todos'))
 		]);
 

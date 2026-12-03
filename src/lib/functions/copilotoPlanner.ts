@@ -45,6 +45,8 @@ export interface ContactActivitySnapshot {
 	hasUnansweredInbound: boolean;
 	callsWithoutReply: number;
 	lastCallMs: number | null;
+	completedCopilotoCountWithoutReply: number;
+	lastCompletedSendOptionsMs: number | null;
 }
 
 function normalizeActionText(raw: unknown): string {
@@ -146,6 +148,7 @@ export function getContactActivitySnapshot(
 
 	let callsWithoutReply = 0;
 	let lastCallMs: number | null = null;
+	const callBinnacleDateKeys = new Set<string>();
 	for (const b of contactBinnacles || []) {
 		if (contactId && b?.to && String(b.to).trim() !== contactId) continue;
 		const ms = getContactCreatedAtMs((b as any)?.date ?? (b as any)?.createdAt) ?? 0;
@@ -153,8 +156,56 @@ export function getContactActivitySnapshot(
 		if (isInboundBinnacleEntry(b)) continue;
 		if (isCallBinnacleEntry(b)) {
 			callsWithoutReply++;
-			if (ms > 0 && (lastCallMs === null || ms > lastCallMs)) {
-				lastCallMs = ms;
+			if (ms > 0) {
+				callBinnacleDateKeys.add(getChihuahuaDateKey(ms));
+				if (lastCallMs === null || ms > lastCallMs) {
+					lastCallMs = ms;
+				}
+			}
+		}
+	}
+
+	let completedCopilotoCountWithoutReply = 0;
+	let lastCompletedSendOptionsMs: number | null = null;
+	if (contactId && Array.isArray(existingTodos)) {
+		for (const todo of existingTodos) {
+			if ((todo as any)?.source !== 'atair_copiloto') continue;
+			const meta = (todo as any)?.copilotoMeta;
+			if (String(meta?.contactId || (todo as any)?.contactId || '').trim() !== contactId) continue;
+			const isDone = Boolean((todo as any)?.isCompleted ?? (todo as any)?.completed);
+			if (!isDone) continue;
+
+			const doneMs =
+				getContactCreatedAtMs((todo as any)?.completedAt) ??
+				getContactCreatedAtMs(meta?.executedAt) ??
+				getContactCreatedAtMs((todo as any)?.createdAt) ??
+				0;
+			if (lastInboundMs > 0 && doneMs > 0 && doneMs <= lastInboundMs) continue;
+
+			completedCopilotoCountWithoutReply++;
+
+			const isSendOptionsTodo =
+				meta?.e1Step === 'send_options' ||
+				meta?.e2Step === 'send_options' ||
+				(Array.isArray(meta?.propertyIds) && meta.propertyIds.length > 0);
+			if (isSendOptionsTodo && doneMs > 0) {
+				if (lastCompletedSendOptionsMs === null || doneMs > lastCompletedSendOptionsMs) {
+					lastCompletedSendOptionsMs = doneMs;
+				}
+			}
+
+			const isCallTodo =
+				meta?.recommendedExecution === 'call' ||
+				meta?.e1Step === 'followup_call' ||
+				meta?.e2Step === 'followup_call';
+			if (isCallTodo) {
+				const dateKey = doneMs > 0 ? getChihuahuaDateKey(doneMs) : String(meta?.runDate || '').trim();
+				if (!dateKey || !callBinnacleDateKeys.has(dateKey)) {
+					callsWithoutReply++;
+					if (doneMs > 0 && (lastCallMs === null || doneMs > lastCallMs)) {
+						lastCallMs = doneMs;
+					}
+				}
 			}
 		}
 	}
@@ -168,7 +219,9 @@ export function getContactActivitySnapshot(
 		lastInboundMs,
 		hasUnansweredInbound,
 		callsWithoutReply,
-		lastCallMs
+		lastCallMs,
+		completedCopilotoCountWithoutReply,
+		lastCompletedSendOptionsMs
 	};
 }
 
@@ -662,7 +715,7 @@ export function planCopilotoCandidates(
 ): CopilotoPlanResult {
 	const nowMs = options.nowMs ?? Date.now();
 	const runDate = options.runDate || getChihuahuaDateKey(nowMs);
-	const gracePeriodHours = options.gracePeriodHours ?? 20;
+	const gracePeriodHours = options.gracePeriodHours ?? 48;
 	const gracePeriodMs = gracePeriodHours * 3600_000;
 	const baseUrl = options.baseUrl || 'https://matchhome.vercel.app';
 
@@ -783,8 +836,16 @@ export function planCopilotoCandidates(
 		const createdAtMs = getContactCreatedAtMs((contact as any).createdAt);
 
 		// E4 (Búsqueda Activa): todo el inventario compatible no enviado, con prioridad MH -> EB -> Sinergias,
-		// sin enfriamiento artificial entre días (solo idempotencia diaria vía blockedContactIds).
+		// respetando enfriamiento de 48h tras último toque salvo respuesta entrante del lead.
 		if (within2y && badge.text === 'E4') {
+			if (
+				!activity.hasUnansweredInbound &&
+				activity.lastTouchMs > 0 &&
+				nowMs - activity.lastTouchMs < gracePeriodMs
+			) {
+				skippedGracePeriod++;
+				continue;
+			}
 			const matches = matchPropertiesForContact(contact, properties, {
 				synergyOnly: false,
 				prioritizeInventory: true,
@@ -819,7 +880,9 @@ export function planCopilotoCandidates(
 		const isOver30Days = createdAtMs !== null ? nowMs - createdAtMs > E1_E2_MAX_MS : false;
 		const isE1OrE2ToE3 =
 			(badge.text === 'E1' || badge.text === 'E2') &&
-			(isOver30Days || (activity.callsWithoutReply >= 2 && !activity.hasUnansweredInbound));
+			(isOver30Days ||
+				((activity.callsWithoutReply >= 2 || activity.completedCopilotoCountWithoutReply >= 3) &&
+					!activity.hasUnansweredInbound));
 		const forceE3Flow = !within2y || badge.text === 'E3' || isE1OrE2ToE3;
 		const effectiveStage = !within2y ? 'E3' : badge.text;
 
@@ -843,8 +906,13 @@ export function planCopilotoCandidates(
 				activity.hasUnansweredInbound
 		);
 
-		// Tiempo de Gracia: si el contacto tuvo interacción en las últimas 20h, respetar tiempo de reacción
-		if (!fastTrackReply && isContactInGracePeriod(contact, contactBinnacles, gracePeriodMs, nowMs)) {
+		// Tiempo de Gracia: si el contacto tuvo interacción (o tarjeta CIA completada) en las últimas 48h, respetar tiempo de reacción
+		const touchedRecentlyViaTodo =
+			activity.lastTouchMs > 0 && nowMs - activity.lastTouchMs < gracePeriodMs;
+		if (
+			!fastTrackReply &&
+			(touchedRecentlyViaTodo || isContactInGracePeriod(contact, contactBinnacles, gracePeriodMs, nowMs))
+		) {
 			skippedGracePeriod++;
 			continue;
 		}
@@ -910,9 +978,11 @@ export function planCopilotoCandidates(
 
 				if (isE1Over10Days) {
 					const lastSendMs = getMostRecentPropertySendMs(contactId, contactBinnacles);
+					const rawEffectiveSendMs = Math.max(lastSendMs ?? 0, activity.lastCompletedSendOptionsMs ?? 0);
+					const effectiveLastSendMs = rawEffectiveSendMs > 0 ? rawEffectiveSendMs : null;
 
-					if (lastSendMs !== null && lastSendMs >= activity.lastInboundMs) {
-						const sendAgeMs = nowMs - lastSendMs;
+					if (effectiveLastSendMs !== null && effectiveLastSendMs >= activity.lastInboundMs) {
+						const sendAgeMs = nowMs - effectiveLastSendMs;
 						if (sendAgeMs < gracePeriodMs && !activity.hasUnansweredInbound) {
 							skippedGracePeriod++;
 							continue;
@@ -999,8 +1069,10 @@ export function planCopilotoCandidates(
 			}
 
 			const lastSendMs = getMostRecentPropertySendMs(contactId, contactBinnacles);
-			if (lastSendMs !== null && lastSendMs >= activity.lastInboundMs) {
-				const sendAgeMs = nowMs - lastSendMs;
+			const rawEffectiveSendMs = Math.max(lastSendMs ?? 0, activity.lastCompletedSendOptionsMs ?? 0);
+			const effectiveLastSendMs = rawEffectiveSendMs > 0 ? rawEffectiveSendMs : null;
+			if (effectiveLastSendMs !== null && effectiveLastSendMs >= activity.lastInboundMs) {
+				const sendAgeMs = nowMs - effectiveLastSendMs;
 				if (sendAgeMs < gracePeriodMs && !activity.hasUnansweredInbound) {
 					skippedGracePeriod++;
 					continue;

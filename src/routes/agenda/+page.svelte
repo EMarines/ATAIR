@@ -923,7 +923,7 @@
                   e4Quota: 7,
                   e3Quota: 2,
                   maxTotalCandidates: 27,
-                  gracePeriodHours: 20
+                  gracePeriodHours: 48
               })
           });
           const planData = await parseApiJsonSafe(
