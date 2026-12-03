@@ -20,6 +20,13 @@
 	import { getProposalUrl } from '$lib/functions/urlUtils';
 	import { empresa } from '$lib/config/empresa';
 	import { formatZona, tagToFeatures } from '$lib/functions/tagConverters';
+	import {
+		MARKETPLACE_CREATE_GENERAL_URL,
+		MARKETPLACE_CREATE_PROPERTY_URL,
+		buildMarketplacePackage,
+		checkMarketplaceEligibility,
+		extractCleanPropertyPhotos
+	} from '$lib/functions/marketplaceHelper';
 	// findPropertiesForContact
 	export let data;
 	let property = data.property as Property;
@@ -50,9 +57,22 @@
 	let socialCopySuccess = false;
 	let socialToastMsg = '';
 
+	// Popup asistido para publicar en Facebook Marketplace (Perfil Personal · MH/EB/S1)
+	let showMarketplacePopup = false;
+	let marketplaceCopyText = '';
+	let marketplaceCopySuccess = false;
+	let marketplaceTitleCopied = false;
+	let marketplacePriceCopied = false;
+	let marketplaceToastMsg = '';
+	let marketplaceDownloading = false;
+	let selectedPhotoUrls = new Set<string>();
+
 	$: contacts = $contactsStore as Contact[];
 	$: currProperty = property as Property;
 	$: binnacles = $binnaclesStore as Binnacle[];
+	$: marketplaceEligibility = checkMarketplaceEligibility(property);
+	$: marketplacePhotos = extractCleanPropertyPhotos(property);
+	$: marketplacePkg = buildMarketplacePackage(property);
 
 	// Función robusta para obtener nombre de ubicación (colonia, dirección o municipio)
 	function getLocationString(propOrLoc: any): string {
@@ -529,6 +549,131 @@
 		window.open('https://business.facebook.com/latest/composer?business_id=823519881333281&page_id=296651260964331&asset_id=296651260964331', '_blank', 'noopener,noreferrer');
 		await logSocialShareBinnacle('Facebook Match Home + Instagram @matchhome.mx');
 	}
+
+	function openMarketplacePopup() {
+		marketplaceEligibility = checkMarketplaceEligibility(property);
+		marketplacePhotos = extractCleanPropertyPhotos(property);
+		marketplacePkg = buildMarketplacePackage(property);
+		marketplaceCopyText = marketplacePkg.copy;
+		marketplaceCopySuccess = false;
+		marketplaceTitleCopied = false;
+		marketplacePriceCopied = false;
+		marketplaceToastMsg = '';
+		selectedPhotoUrls = new Set(marketplacePhotos.slice(0, 10));
+		showSocialPopup = false;
+		showMarketplacePopup = true;
+	}
+
+	function closeMarketplacePopup() {
+		showMarketplacePopup = false;
+		marketplaceCopySuccess = false;
+		marketplaceToastMsg = '';
+	}
+
+	async function copyMarketplaceText(customFeedback?: string) {
+		try {
+			await navigator.clipboard.writeText(marketplaceCopyText);
+			marketplaceCopySuccess = true;
+			marketplaceToastMsg =
+				customFeedback ||
+				'✅ ¡Copy limpio copiado al portapapeles! Recuerda publicarlo desde tu Perfil Personal.';
+			setTimeout(() => {
+				marketplaceCopySuccess = false;
+			}, 4000);
+		} catch (err) {
+			console.warn('No se pudo copiar el copy de Marketplace:', err);
+		}
+	}
+
+	async function copyMarketplaceField(value: string, kind: 'title' | 'price') {
+		try {
+			await navigator.clipboard.writeText(value);
+			if (kind === 'title') {
+				marketplaceTitleCopied = true;
+				setTimeout(() => (marketplaceTitleCopied = false), 2200);
+			} else {
+				marketplacePriceCopied = true;
+				setTimeout(() => (marketplacePriceCopied = false), 2200);
+			}
+		} catch (err) {
+			console.warn('No se pudo copiar campo:', err);
+		}
+	}
+
+	function toggleMarketplacePhoto(url: string) {
+		const next = new Set(selectedPhotoUrls);
+		if (next.has(url)) next.delete(url);
+		else next.add(url);
+		selectedPhotoUrls = next;
+	}
+
+	function selectAllMarketplacePhotos() {
+		selectedPhotoUrls = new Set(marketplacePhotos);
+	}
+
+	function clearMarketplacePhotos() {
+		selectedPhotoUrls = new Set();
+	}
+
+	function buildPhotoFilename(url: string, idx: number): string {
+		const baseId = String(property?.public_id || 'propiedad')
+			.trim()
+			.replace(/[^a-zA-Z0-9_-]/g, '_');
+		let ext = 'jpg';
+		try {
+			const pathname = new URL(url).pathname.toLowerCase();
+			const match = pathname.match(/\.(jpg|jpeg|png|webp)$/);
+			if (match) ext = match[1];
+		} catch {
+			// fallback jpg
+		}
+		return `${baseId}_foto_${String(idx + 1).padStart(2, '0')}.${ext}`;
+	}
+
+	async function downloadSelectedMarketplacePhotos() {
+		if (!marketplaceEligibility.allowed || marketplaceDownloading) return;
+		const targets = marketplacePhotos.filter((u) => selectedPhotoUrls.has(u));
+		if (targets.length === 0) {
+			marketplaceToastMsg = '⚠️ Selecciona al menos una foto para descargar.';
+			return;
+		}
+
+		marketplaceDownloading = true;
+		marketplaceToastMsg = `⬇️ Descargando ${targets.length} foto${targets.length === 1 ? '' : 's'} limpia${targets.length === 1 ? '' : 's'}...`;
+
+		try {
+			for (let i = 0; i < targets.length; i++) {
+				const photoUrl = targets[i];
+				const filename = buildPhotoFilename(photoUrl, i);
+				const downloadHref = `/api/properties/photo-download?url=${encodeURIComponent(photoUrl)}&filename=${encodeURIComponent(filename)}`;
+				const a = document.createElement('a');
+				a.href = downloadHref;
+				a.download = filename;
+				document.body.appendChild(a);
+				a.click();
+				document.body.removeChild(a);
+
+				if (i < targets.length - 1) {
+					await new Promise((resolve) => setTimeout(resolve, 250));
+				}
+			}
+			marketplaceToastMsg = `✅ Descarga iniciada para ${targets.length} foto${targets.length === 1 ? '' : 's'}. Ahora súbelas en el formulario de Marketplace.`;
+		} catch (err) {
+			console.warn('Error descargando fotos limpias:', err);
+			marketplaceToastMsg = '⚠️ Hubo un problema al iniciar las descargas; puedes abrir cada foto en pestaña nueva desde las miniaturas.';
+		} finally {
+			marketplaceDownloading = false;
+		}
+	}
+
+	async function copyAndOpenMarketplace() {
+		if (!marketplaceEligibility.allowed) return;
+		await copyMarketplaceText(
+			'✅ ¡Copy limpio copiado! Verifica que estás en tu Perfil Personal de Facebook y pega con Ctrl + V.'
+		);
+		window.open(MARKETPLACE_CREATE_PROPERTY_URL, '_blank', 'noopener,noreferrer');
+		await logSocialShareBinnacle('Facebook Marketplace (Perfil Personal)');
+	}
 </script>
 
 <!-- Title -->
@@ -677,6 +822,14 @@
 				on:click={openSocialSharePopup}
 			>
 				Compartir FB / IG
+			</Button>
+			<Button
+				element="button"
+				variant="solid"
+				icon="fa-solid fa-store"
+				on:click={openMarketplacePopup}
+			>
+				Publicar en Marketplace
 			</Button>
 			<Button
 				element="button"
@@ -1065,11 +1218,273 @@
 							<small>Abre Meta Business Suite para publicación simultánea en ambas redes</small>
 						</div>
 					</button>
+
+					<button type="button" class="btn-social-marketplace" on:click={openMarketplacePopup}>
+						<i class="fa-solid fa-store"></i>
+						<div class="btn-social-text">
+							<strong>Publicar en Facebook Marketplace (Perfil Personal)</strong>
+							<small>Copy limpio sin links penalizados + fotos MH/EB/S1 listas para subir</small>
+						</div>
+					</button>
 				</div>
 			</div>
 
 			<div class="popup-actions">
 				<button class="btn-cancel" on:click={closeSocialSharePopup}>
+					Cerrar
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+<!-- POPUP ASISTIDO PARA PUBLICAR EN FACEBOOK MARKETPLACE (Claudia / Perfil Personal) -->
+{#if showMarketplacePopup}
+	<div
+		class="popup-backdrop"
+		on:click={closeMarketplacePopup}
+		on:keydown={(e) => e.key === 'Escape' && closeMarketplacePopup()}
+		role="button"
+		tabindex="0"
+		aria-label="Cerrar asistente de Marketplace"
+	>
+		<div
+			class="popup-card marketplace-popup-card"
+			on:click|stopPropagation
+			on:keydown|stopPropagation
+			role="document"
+		>
+			<div class="popup-header">
+				<div class="popup-title-group">
+					<i class="fa-solid fa-store popup-mp-icon"></i>
+					<h3>Publicar en Facebook Marketplace</h3>
+				</div>
+				<button class="popup-close-btn" on:click={closeMarketplacePopup} aria-label="Cerrar">
+					<i class="fa-solid fa-xmark"></i>
+				</button>
+			</div>
+
+			<div class="popup-prop-badge">
+				<span class="popup-prop-id">{property.public_id}</span>
+				<span class="popup-prop-name">
+					{marketplacePkg.title} — ${toComaSep(Number(property.price || 0))}
+				</span>
+			</div>
+
+			<div class="popup-body">
+				<!-- Recordatorio obligatorio de Perfil Personal -->
+				<div class="mp-personal-alert">
+					<i class="fa-solid fa-user-shield"></i>
+					<div>
+						<strong>Recordatorio para Claudia: usa tu Perfil Personal de Facebook</strong>
+						<span>
+							Publica siempre desde tu <strong>perfil personal</strong> (NO como Página ni Perfil Adicional) para que Marketplace apruebe la publicación de inmueble sin bloqueos.
+						</span>
+					</div>
+				</div>
+
+				<!-- Semáforo de elegibilidad (MH / EB / S1 vs S2 / S3) -->
+				<div
+					class="mp-eligibility-badge"
+					class:allowed={marketplaceEligibility.allowed}
+					class:blocked={!marketplaceEligibility.allowed}
+				>
+					<i
+						class={marketplaceEligibility.allowed
+							? 'fa-solid fa-circle-check'
+							: 'fa-solid fa-ban'}
+					></i>
+					<div class="mp-eligibility-text">
+						<strong>{marketplaceEligibility.label}</strong>
+						{#if !marketplaceEligibility.allowed && marketplaceEligibility.reason}
+							<small>{marketplaceEligibility.reason}</small>
+						{:else}
+							<small>Autorizada para difusión pública en Marketplace con copy libre de enlaces y marcas de terceros.</small>
+						{/if}
+					</div>
+				</div>
+
+				<!-- Resumen rápido de campos para llenar el formulario -->
+				<div class="mp-fields-box">
+					<div class="mp-fields-header">
+						<span class="link-label">Datos rápidos para el formulario de Marketplace</span>
+						<div class="mp-quick-copy-row">
+							<button
+								type="button"
+								class="copy-btn"
+								class:copied={marketplaceTitleCopied}
+								on:click={() => copyMarketplaceField(marketplacePkg.title, 'title')}
+							>
+								<i class={marketplaceTitleCopied ? 'fa-solid fa-check' : 'fa-regular fa-copy'}></i>
+								<span>{marketplaceTitleCopied ? 'Título copiado' : 'Copiar título'}</span>
+							</button>
+							{#if marketplacePkg.price > 0}
+								<button
+									type="button"
+									class="copy-btn"
+									class:copied={marketplacePriceCopied}
+									on:click={() => copyMarketplaceField(String(marketplacePkg.price), 'price')}
+								>
+									<i class={marketplacePriceCopied ? 'fa-solid fa-check' : 'fa-regular fa-copy'}></i>
+									<span>{marketplacePriceCopied ? 'Precio copiado' : 'Copiar precio'}</span>
+								</button>
+							{/if}
+						</div>
+					</div>
+					<div class="mp-chips-grid">
+						<span class="mp-chip"><strong>Operación:</strong> {marketplacePkg.operation}</span>
+						<span class="mp-chip"><strong>Tipo:</strong> {marketplacePkg.propertyType}</span>
+						<span class="mp-chip">
+							<strong>Precio:</strong>
+							{marketplacePkg.price > 0 ? `$${toComaSep(marketplacePkg.price)}` : 'Consultar'}
+						</span>
+						{#if marketplacePkg.bedrooms > 0}
+							<span class="mp-chip"><strong>Recámaras:</strong> {marketplacePkg.bedrooms}</span>
+						{/if}
+						{#if marketplacePkg.bathrooms > 0}
+							<span class="mp-chip"><strong>Baños:</strong> {marketplacePkg.bathrooms}</span>
+						{/if}
+						{#if marketplacePkg.constructionM2 > 0}
+							<span class="mp-chip"><strong>Const.:</strong> {marketplacePkg.constructionM2} m²</span>
+						{/if}
+						{#if marketplacePkg.lotM2 > 0}
+							<span class="mp-chip"><strong>Terreno:</strong> {marketplacePkg.lotM2} m²</span>
+						{/if}
+						{#if marketplacePkg.location}
+							<span class="mp-chip"><strong>Colonia:</strong> {marketplacePkg.location}</span>
+						{/if}
+					</div>
+				</div>
+
+				<!-- Copy limpio sin links penalizados -->
+				<div class="popup-field">
+					<div class="social-label-row">
+						<label for="mp-copy-textarea">Copy Limpio (Sin links penalizados ni agencias):</label>
+						<button
+							type="button"
+							class="copy-btn"
+							class:copied={marketplaceCopySuccess}
+							on:click={() => copyMarketplaceText()}
+						>
+							<i class={marketplaceCopySuccess ? 'fa-solid fa-check' : 'fa-regular fa-copy'}></i>
+							<span>{marketplaceCopySuccess ? '¡Copy Copiado!' : 'Copiar Copy'}</span>
+						</button>
+					</div>
+					<textarea
+						id="mp-copy-textarea"
+						class="social-textarea"
+						rows="6"
+						bind:value={marketplaceCopyText}
+					></textarea>
+				</div>
+
+				{#if marketplaceToastMsg}
+					<div class="social-toast-box">
+						{marketplaceToastMsg}
+					</div>
+				{/if}
+
+				<!-- Galería de fotos limpias (solo si MH / EB / S1) -->
+				{#if marketplaceEligibility.allowed}
+					<div class="mp-photos-section">
+						<div class="social-label-row">
+							<span class="link-label">
+								Fotos limpias ({selectedPhotoUrls.size} de {marketplacePhotos.length} seleccionadas)
+							</span>
+							{#if marketplacePhotos.length > 0}
+								<div class="mp-photo-tools">
+									<button type="button" class="copy-btn" on:click={selectAllMarketplacePhotos}>
+										Todas
+									</button>
+									<button type="button" class="copy-btn" on:click={clearMarketplacePhotos}>
+										Ninguna
+									</button>
+								</div>
+							{/if}
+						</div>
+
+						{#if marketplacePhotos.length > 0}
+							<div class="mp-photos-grid">
+								{#each marketplacePhotos as photoUrl, idx}
+									{@const isSelected = selectedPhotoUrls.has(photoUrl)}
+									<div class="mp-photo-card" class:selected={isSelected}>
+										<button
+											type="button"
+											class="mp-photo-thumb-btn"
+											on:click={() => toggleMarketplacePhoto(photoUrl)}
+											title={isSelected ? 'Quitar de descarga' : 'Incluir en descarga'}
+										>
+											<img src={photoUrl} alt={`Foto ${idx + 1} de ${property.public_id}`} />
+											<span class="mp-photo-check">
+												<i class={isSelected ? 'fa-solid fa-check' : 'fa-regular fa-circle'}></i>
+											</span>
+											<span class="mp-photo-num">#{idx + 1}</span>
+										</button>
+										<a
+											href={photoUrl}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="mp-photo-open"
+											title="Abrir imagen original en nueva pestaña"
+										>
+											<i class="fa-solid fa-arrow-up-right-from-square"></i>
+										</a>
+									</div>
+								{/each}
+							</div>
+
+							<button
+								type="button"
+								class="btn-mp-download"
+								disabled={marketplaceDownloading || selectedPhotoUrls.size === 0}
+								on:click={downloadSelectedMarketplacePhotos}
+							>
+								<i class={marketplaceDownloading ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-download'}></i>
+								<span>
+									{marketplaceDownloading
+										? 'Descargando fotos...'
+										: `Descargar ${selectedPhotoUrls.size} foto${selectedPhotoUrls.size === 1 ? '' : 's'} limpia${selectedPhotoUrls.size === 1 ? '' : 's'}`}
+								</span>
+							</button>
+						{:else}
+							<div class="mp-no-photos">
+								No se detectaron URLs de fotos en esta propiedad. Verifica la galería en Editar propiedad.
+							</div>
+						{/if}
+					</div>
+				{/if}
+
+				<!-- Acción principal 1-clic -->
+				<div class="mp-cta-wrap">
+					<button
+						type="button"
+						class="btn-mp-primary"
+						disabled={!marketplaceEligibility.allowed}
+						on:click={copyAndOpenMarketplace}
+					>
+						<i class="fa-solid fa-store"></i>
+						<div class="btn-social-text">
+							<strong>Copiar Copy y Abrir Marketplace (Inmuebles)</strong>
+							<small>
+								{marketplaceEligibility.allowed
+									? 'Copia el texto limpio, registra en bitácora y abre el formulario oficial en Facebook'
+									: 'Bloqueado para propiedades S2/S3 o sin clasificación MH/EB/S1'}
+							</small>
+						</div>
+					</button>
+					<a
+						href={MARKETPLACE_CREATE_GENERAL_URL}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="mp-fallback-link"
+					>
+						Si el enlace directo falla en tu navegador, abre facebook.com/marketplace/create →
+					</a>
+				</div>
+			</div>
+
+			<div class="popup-actions">
+				<button class="btn-cancel" on:click={closeMarketplacePopup}>
 					Cerrar
 				</button>
 			</div>
@@ -1245,11 +1660,373 @@
 		box-shadow: 0 4px 14px rgba(225, 48, 108, 0.35);
 	}
 
+	.btn-social-marketplace {
+		width: 100%;
+		border: none;
+		border-radius: 10px;
+		padding: 0.75rem 1rem;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		gap: 0.85rem;
+		text-align: left;
+		color: #ffffff;
+		background: linear-gradient(135deg, #0d9488, #0f766e);
+		box-shadow: 0 4px 14px rgba(13, 148, 136, 0.35);
+		transition: transform 0.18s ease, box-shadow 0.18s ease, filter 0.18s ease;
+	}
+
+	.btn-social-marketplace i {
+		font-size: 1.5rem;
+		min-width: 1.6rem;
+		text-align: center;
+	}
+
 	.btn-social-fb:hover,
 	.btn-social-groups:hover,
-	.btn-social-meta:hover {
+	.btn-social-meta:hover,
+	.btn-social-marketplace:hover {
 		transform: translateY(-2px);
 		filter: brightness(1.07);
+	}
+
+	/* MARKETPLACE MODAL STYLES */
+	.marketplace-popup-card {
+		max-width: 640px;
+		max-height: 90vh;
+		overflow: hidden;
+		margin: auto;
+		padding: 1.15rem 1.35rem;
+		gap: 0.75rem;
+	}
+
+	.marketplace-popup-card .popup-header,
+	.marketplace-popup-card .popup-prop-badge,
+	.marketplace-popup-card .popup-actions {
+		flex-shrink: 0;
+	}
+
+	.marketplace-popup-card .popup-body {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow-y: auto;
+		padding-right: 0.35rem;
+		gap: 0.75rem;
+	}
+
+	.popup-mp-icon {
+		font-size: 1.45rem;
+		color: #2dd4bf;
+	}
+
+	.mp-personal-alert {
+		background: rgba(245, 158, 11, 0.14);
+		border: 1px solid rgba(251, 191, 36, 0.45);
+		border-radius: 8px;
+		padding: 0.65rem 0.85rem;
+		display: flex;
+		align-items: flex-start;
+		gap: 0.65rem;
+		font-size: 0.82rem;
+		line-height: 1.4;
+		color: #fef3c7;
+	}
+
+	.mp-personal-alert i {
+		color: #fbbf24;
+		font-size: 1.05rem;
+		margin-top: 0.15rem;
+	}
+
+	.mp-personal-alert div {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+	}
+
+	.mp-eligibility-badge {
+		border-radius: 8px;
+		padding: 0.6rem 0.85rem;
+		display: flex;
+		align-items: flex-start;
+		gap: 0.65rem;
+		font-size: 0.83rem;
+		line-height: 1.35;
+	}
+
+	.mp-eligibility-badge.allowed {
+		background: rgba(22, 101, 52, 0.28);
+		border: 1px solid rgba(34, 197, 94, 0.45);
+		color: #dcfce7;
+	}
+
+	.mp-eligibility-badge.allowed i {
+		color: #4ade80;
+		font-size: 1.05rem;
+		margin-top: 0.1rem;
+	}
+
+	.mp-eligibility-badge.blocked {
+		background: rgba(153, 27, 27, 0.32);
+		border: 1px solid rgba(248, 113, 113, 0.5);
+		color: #fee2e2;
+	}
+
+	.mp-eligibility-badge.blocked i {
+		color: #f87171;
+		font-size: 1.05rem;
+		margin-top: 0.1rem;
+	}
+
+	.mp-eligibility-text {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+	}
+
+	.mp-eligibility-text small {
+		opacity: 0.9;
+		font-size: 0.77rem;
+	}
+
+	.mp-fields-box {
+		background: rgb(32, 32, 32);
+		border: 1px solid rgba(255, 255, 255, 0.12);
+		border-radius: 8px;
+		padding: 0.65rem 0.8rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.mp-fields-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.mp-quick-copy-row {
+		display: flex;
+		gap: 0.4rem;
+		flex-wrap: wrap;
+	}
+
+	.mp-chips-grid {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+
+	.mp-chip {
+		background: rgb(56, 56, 56);
+		border: 1px solid rgba(255, 255, 255, 0.1);
+		border-radius: 6px;
+		padding: 0.25rem 0.55rem;
+		font-size: 0.77rem;
+		color: #e2e8f0;
+	}
+
+	.mp-chip strong {
+		color: #94a3b8;
+		font-weight: 500;
+	}
+
+	.mp-photos-section {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.mp-photo-tools {
+		display: flex;
+		gap: 0.35rem;
+	}
+
+	.mp-photos-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+		gap: 0.5rem;
+		max-height: 210px;
+		overflow-y: auto;
+		padding: 0.2rem;
+	}
+
+	.mp-photo-card {
+		position: relative;
+		border-radius: 8px;
+		overflow: hidden;
+		border: 2px solid rgba(255, 255, 255, 0.12);
+		background: #18181b;
+		transition: transform 0.2s ease, border-color 0.2s ease;
+	}
+
+	.mp-photo-card.selected {
+		border-color: #2dd4bf;
+	}
+
+	.mp-photo-card:hover {
+		transform: translateY(-2px);
+	}
+
+	.mp-photo-thumb-btn {
+		display: block;
+		width: 100%;
+		height: 72px;
+		padding: 0;
+		border: none;
+		background: transparent;
+		cursor: pointer;
+		position: relative;
+	}
+
+	.mp-photo-thumb-btn img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+		opacity: 0.55;
+		transition: opacity 0.2s ease;
+	}
+
+	.mp-photo-card.selected .mp-photo-thumb-btn img {
+		opacity: 1;
+	}
+
+	.mp-photo-check {
+		position: absolute;
+		top: 4px;
+		left: 4px;
+		background: rgba(0, 0, 0, 0.7);
+		color: #2dd4bf;
+		width: 20px;
+		height: 20px;
+		border-radius: 50%;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.7rem;
+	}
+
+	.mp-photo-num {
+		position: absolute;
+		bottom: 3px;
+		left: 4px;
+		background: rgba(0, 0, 0, 0.72);
+		color: #fff;
+		font-size: 0.66rem;
+		padding: 1px 4px;
+		border-radius: 4px;
+	}
+
+	.mp-photo-open {
+		position: absolute;
+		top: 4px;
+		right: 4px;
+		background: rgba(0, 0, 0, 0.72);
+		color: #e2e8f0;
+		width: 20px;
+		height: 20px;
+		border-radius: 4px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		font-size: 0.65rem;
+		text-decoration: none;
+	}
+
+	.mp-photo-open:hover {
+		background: #0284c7;
+		color: #fff;
+	}
+
+	.btn-mp-download {
+		width: 100%;
+		background: rgb(56, 56, 56);
+		border: 1px solid rgba(45, 212, 191, 0.4);
+		border-radius: 8px;
+		color: #5eead4;
+		padding: 0.55rem 0.9rem;
+		font-size: 0.85rem;
+		font-weight: 600;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		transition: transform 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+	}
+
+	.btn-mp-download:hover:not(:disabled) {
+		background: rgb(76, 76, 76);
+		transform: translateY(-2px);
+		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+	}
+
+	.btn-mp-download:disabled {
+		opacity: 0.5;
+		cursor: not-allowed;
+	}
+
+	.mp-no-photos {
+		background: rgba(255, 255, 255, 0.05);
+		border-radius: 8px;
+		padding: 0.6rem 0.8rem;
+		font-size: 0.8rem;
+		color: #94a3b8;
+	}
+
+	.mp-cta-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		margin-top: 0.15rem;
+	}
+
+	.btn-mp-primary {
+		width: 100%;
+		border: none;
+		border-radius: 10px;
+		padding: 0.8rem 1rem;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		gap: 0.85rem;
+		text-align: left;
+		color: #ffffff;
+		background: linear-gradient(135deg, #1877f2, #0d9488);
+		box-shadow: 0 4px 14px rgba(24, 119, 242, 0.35);
+		transition: transform 0.2s ease, filter 0.2s ease, box-shadow 0.2s ease;
+	}
+
+	.btn-mp-primary:hover:not(:disabled) {
+		transform: translateY(-2px);
+		filter: brightness(1.07);
+	}
+
+	.btn-mp-primary:disabled {
+		background: #3f3f46;
+		box-shadow: none;
+		opacity: 0.65;
+		cursor: not-allowed;
+	}
+
+	.btn-mp-primary i {
+		font-size: 1.5rem;
+		min-width: 1.6rem;
+		text-align: center;
+	}
+
+	.mp-fallback-link {
+		font-size: 0.75rem;
+		color: #38bdf8;
+		text-decoration: none;
+		align-self: flex-end;
+	}
+
+	.mp-fallback-link:hover {
+		text-decoration: underline;
 	}
 
 	.btn-social-fb i,
