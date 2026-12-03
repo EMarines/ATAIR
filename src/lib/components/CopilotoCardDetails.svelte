@@ -4,6 +4,10 @@
 	import { db } from '$lib/firebase_toggle';
 	import { sendWhatsApp } from '$lib/functions/whatsapp';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
+	import {
+		applyProposalToCopilotoMeta,
+		type CardChatProposal
+	} from '$lib/functions/copilotoCardChat';
 	import type { CopilotoTodoMeta, Todo } from '$lib/types';
 
 	export let todoItem: Todo;
@@ -14,14 +18,138 @@
 		updated: void;
 	}>();
 
+	interface ChatUiMessage {
+		id: string;
+		role: 'user' | 'assistant';
+		text: string;
+		proposal?: CardChatProposal;
+		applied?: boolean;
+	}
+
 	$: meta = (todoItem.copilotoMeta || {}) as CopilotoTodoMeta;
 
+	let lastTodoId = todoItem?.id || '';
 	let draftText = todoItem.copilotoMeta?.whatsappDraft || '';
 	let isBusy = false;
 	let feedbackMsg = '';
 
-	$: if (todoItem?.id && todoItem.copilotoMeta?.whatsappDraft !== undefined && !draftText) {
+	let chatMessages: ChatUiMessage[] = [];
+	let chatInput = '';
+	let isChatLoading = false;
+	let isApplyingProposalId = '';
+	let chatError = '';
+
+	$: if (todoItem?.id && todoItem.id !== lastTodoId) {
+		lastTodoId = todoItem.id;
+		draftText = todoItem.copilotoMeta?.whatsappDraft || '';
+		chatMessages = [];
+		chatInput = '';
+		chatError = '';
+		feedbackMsg = '';
+	} else if (todoItem?.id && todoItem.copilotoMeta?.whatsappDraft !== undefined && !draftText) {
 		draftText = todoItem.copilotoMeta.whatsappDraft;
+	}
+
+	function execLabel(execType?: string): string {
+		if (execType === 'call') return 'Llamada';
+		if (execType === 'e3_form') return 'Formulario /buscar';
+		if (execType === 'whatsapp') return 'WhatsApp';
+		return execType || '';
+	}
+
+	async function sendChatMessage() {
+		const trimmed = chatInput.trim();
+		if (!trimmed || !meta.contactId || isChatLoading) return;
+
+		const userMsg: ChatUiMessage = {
+			id: `u_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+			role: 'user',
+			text: trimmed
+		};
+
+		const historyPayload = chatMessages.slice(-8).map((m) => ({
+			role: m.role,
+			text: m.text
+		}));
+
+		chatMessages = [...chatMessages, userMsg];
+		chatInput = '';
+		chatError = '';
+		isChatLoading = true;
+
+		try {
+			const res = await fetch('/api/copiloto/card-chat', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({
+					contactId: meta.contactId,
+					userMessage: trimmed,
+					currentCard: {
+						...meta,
+						whatsappDraft: draftText
+					},
+					history: historyPayload
+				})
+			});
+
+			const data = await res.json().catch(() => null);
+			if (!res.ok || !data?.success) {
+				throw new Error(data?.error || `Error HTTP ${res.status}`);
+			}
+
+			const assistantMsg: ChatUiMessage = {
+				id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+				role: 'assistant',
+				text: String(data.reply || '').trim(),
+				proposal: data.proposal,
+				applied: false
+			};
+			chatMessages = [...chatMessages, assistantMsg];
+		} catch (err: any) {
+			chatError = '⚠️ No se pudo consultar a CIA: ' + (err?.message || err);
+		} finally {
+			isChatLoading = false;
+		}
+	}
+
+	function handleChatKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && !e.shiftKey) {
+			e.preventDefault();
+			sendChatMessage();
+		}
+	}
+
+	async function applyChatProposal(msg: ChatUiMessage) {
+		if (!msg.proposal?.hasCardUpdate || !todoItem?.id || isApplyingProposalId) return;
+		isApplyingProposalId = msg.id;
+		chatError = '';
+		feedbackMsg = '';
+		try {
+			const updatedMeta = applyProposalToCopilotoMeta(meta, msg.proposal);
+			const todoPatch: Record<string, any> = {
+				copilotoMeta: updatedMeta
+			};
+			if (updatedMeta.objective) {
+				todoPatch.notes = updatedMeta.objective;
+			}
+
+			await updateDoc(doc(db, 'todos', todoItem.id), todoPatch);
+
+			todoItem = {
+				...todoItem,
+				copilotoMeta: updatedMeta,
+				...(updatedMeta.objective ? { notes: updatedMeta.objective } : {})
+			};
+			draftText = updatedMeta.whatsappDraft || '';
+			chatMessages = chatMessages.map((m) => (m.id === msg.id ? { ...m, applied: true } : m));
+			feedbackMsg =
+				'✅ Sugerencia de CIA aplicada y guardada en esta tarjeta. La ficha del contacto sigue intacta hasta que envíes o confirmes.';
+			dispatch('updated');
+		} catch (err: any) {
+			chatError = '⚠️ No se pudo aplicar la sugerencia a esta tarjeta: ' + (err?.message || err);
+		} finally {
+			isApplyingProposalId = '';
+		}
 	}
 
 	function cleanPhone(raw: string): string {
@@ -149,6 +277,10 @@
 	async function applySuggestedStageChange() {
 		const target = meta.suggestedStageChange;
 		if (!target || target === 'NONE' || isBusy) return;
+		if (target === 'PAU') {
+			await pauseContact3Months();
+			return;
+		}
 		isBusy = true;
 		feedbackMsg = '';
 		try {
@@ -390,10 +522,17 @@
 
 	{#if meta.suggestedStageChange && meta.suggestedStageChange !== 'NONE'}
 		<div class="stage-suggest-box">
-			<span>⚡ Sugerencia de embudo: mover a <strong>{meta.suggestedStageChange}</strong></span>
-			<button type="button" class="btn-stage-move" on:click={applySuggestedStageChange} disabled={isBusy}>
-				Mover a {meta.suggestedStageChange}
-			</button>
+			{#if meta.suggestedStageChange === 'PAU'}
+				<span>⚡ Sugerencia de embudo: pausar contacto 3 meses (<strong>PAU</strong>)</span>
+				<button type="button" class="btn-stage-move" on:click={applySuggestedStageChange} disabled={isBusy}>
+					Pausar 3 meses
+				</button>
+			{:else}
+				<span>⚡ Sugerencia de embudo: mover a <strong>{meta.suggestedStageChange}</strong></span>
+				<button type="button" class="btn-stage-move" on:click={applySuggestedStageChange} disabled={isBusy}>
+					Mover a {meta.suggestedStageChange}
+				</button>
+			{/if}
 		</div>
 	{/if}
 
@@ -493,6 +632,100 @@
 		{#if feedbackMsg}
 			<div class="feedback-line">{feedbackMsg}</div>
 		{/if}
+	</div>
+
+	<div class="cia-chat-section">
+		<div class="cia-chat-header">
+			<span class="cia-chat-title">🤖 Platicar con CIA sobre este lead</span>
+			<span class="cia-chat-badge">Solo sugiere · No modifica ficha</span>
+		</div>
+
+		{#if chatMessages.length > 0}
+			<div class="cia-chat-thread">
+				{#each chatMessages as msg (msg.id)}
+					<div class="cia-chat-msg cia-chat-msg-{msg.role}">
+						<div class="cia-chat-msg-role">{msg.role === 'user' ? 'Tú' : 'CIA'}</div>
+						<div class="cia-chat-msg-text">{msg.text}</div>
+
+						{#if msg.role === 'assistant' && msg.proposal?.hasCardUpdate}
+							<div class="cia-proposal-box">
+								<div class="cia-proposal-title">Propuesta para esta tarjeta</div>
+								{#if msg.proposal.action}
+									<div class="cia-proposal-row">
+										<strong>Acción:</strong> {msg.proposal.action}
+									</div>
+								{/if}
+								{#if msg.proposal.objective}
+									<div class="cia-proposal-row">
+										<strong>Objetivo:</strong> {msg.proposal.objective}
+									</div>
+								{/if}
+								{#if msg.proposal.recommendedExecution}
+									<div class="cia-proposal-row">
+										<strong>Canal:</strong> {execLabel(msg.proposal.recommendedExecution)}
+									</div>
+								{/if}
+								{#if msg.proposal.suggestedStageChange}
+									<div class="cia-proposal-row">
+										<strong>Etapa sugerida:</strong> {msg.proposal.suggestedStageChange}
+									</div>
+								{/if}
+								{#if msg.proposal.whatsappDraft}
+									<div class="cia-proposal-draft">
+										<strong>WhatsApp:</strong>
+										<pre>{msg.proposal.whatsappDraft}</pre>
+									</div>
+								{/if}
+								<div class="cia-proposal-actions">
+									<button
+										type="button"
+										class="btn-apply-proposal"
+										class:applied={msg.applied}
+										on:click={() => applyChatProposal(msg)}
+										disabled={isApplyingProposalId === msg.id || msg.applied}
+									>
+										{#if isApplyingProposalId === msg.id}
+											Aplicando...
+										{:else if msg.applied}
+											✓ Aplicada
+										{:else}
+											✓ Aplicar a esta tarjeta
+										{/if}
+									</button>
+								</div>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+
+		{#if chatError}
+			<div class="cia-chat-error">{chatError}</div>
+		{/if}
+
+		<div class="cia-chat-input-row">
+			<textarea
+				class="cia-chat-input"
+				rows="2"
+				bind:value={chatInput}
+				on:keydown={handleChatKeydown}
+				placeholder="Escribe a CIA qué pasó con este lead o qué mensaje necesitas... (Enter para enviar)"
+				disabled={isChatLoading || !meta.contactId}
+			></textarea>
+			<button
+				type="button"
+				class="btn-cia-send"
+				on:click={sendChatMessage}
+				disabled={isChatLoading || !chatInput.trim() || !meta.contactId}
+			>
+				{#if isChatLoading}
+					Pensando...
+				{:else}
+					Enviar
+				{/if}
+			</button>
+		</div>
 	</div>
 </div>
 
@@ -874,5 +1107,244 @@
 		font-weight: 600;
 		color: #10b981;
 		margin-top: 0.2rem;
+	}
+
+	.cia-chat-section {
+		margin-top: 0.9rem;
+		padding-top: 0.85rem;
+		border-top: 1px dashed rgba(99, 102, 241, 0.35);
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.cia-chat-header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+	}
+
+	.cia-chat-title {
+		font-size: 0.78rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		color: #4f46e5;
+	}
+
+	:global([data-theme="dark"]) .cia-chat-title {
+		color: #a5b4fc;
+	}
+
+	.cia-chat-badge {
+		font-size: 0.7rem;
+		font-weight: 600;
+		padding: 2px 8px;
+		border-radius: 999px;
+		background: rgba(99, 102, 241, 0.12);
+		color: #4f46e5;
+		border: 1px solid rgba(99, 102, 241, 0.28);
+	}
+
+	:global([data-theme="dark"]) .cia-chat-badge {
+		background: rgba(99, 102, 241, 0.2);
+		color: #c7d2fe;
+	}
+
+	.cia-chat-thread {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+		max-height: 360px;
+		overflow-y: auto;
+		padding-right: 2px;
+	}
+
+	.cia-chat-msg {
+		border-radius: 9px;
+		padding: 0.6rem 0.75rem;
+		font-size: 0.82rem;
+		line-height: 1.45;
+		box-sizing: border-box;
+	}
+
+	.cia-chat-msg-user {
+		align-self: flex-end;
+		max-width: 88%;
+		background: rgba(79, 70, 229, 0.12);
+		border: 1px solid rgba(79, 70, 229, 0.28);
+	}
+
+	:global([data-theme="dark"]) .cia-chat-msg-user {
+		background: rgba(79, 70, 229, 0.24);
+		border-color: rgba(129, 140, 248, 0.35);
+	}
+
+	.cia-chat-msg-assistant {
+		align-self: stretch;
+		background: rgba(255, 255, 255, 0.72);
+		border: 1px solid rgba(148, 163, 184, 0.28);
+	}
+
+	:global([data-theme="dark"]) .cia-chat-msg-assistant {
+		background: rgba(30, 41, 59, 0.75);
+		border-color: rgba(255, 255, 255, 0.1);
+	}
+
+	.cia-chat-msg-role {
+		font-size: 0.68rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.04em;
+		opacity: 0.7;
+		margin-bottom: 2px;
+	}
+
+	.cia-chat-msg-text {
+		white-space: pre-wrap;
+		overflow-wrap: break-word;
+	}
+
+	.cia-proposal-box {
+		margin-top: 0.55rem;
+		padding: 0.6rem 0.75rem;
+		border-radius: 8px;
+		background: rgba(16, 185, 129, 0.09);
+		border: 1px solid rgba(16, 185, 129, 0.32);
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		font-size: 0.79rem;
+	}
+
+	.cia-proposal-title {
+		font-size: 0.72rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.03em;
+		color: #059669;
+	}
+
+	:global([data-theme="dark"]) .cia-proposal-title {
+		color: #34d399;
+	}
+
+	.cia-proposal-row {
+		line-height: 1.35;
+	}
+
+	.cia-proposal-draft pre {
+		margin: 0.25rem 0 0;
+		padding: 0.45rem 0.6rem;
+		border-radius: 6px;
+		background: rgba(255, 255, 255, 0.75);
+		border: 1px solid rgba(148, 163, 184, 0.25);
+		font-family: inherit;
+		font-size: 0.8rem;
+		white-space: pre-wrap;
+		overflow-wrap: break-word;
+		color: #0f172a;
+	}
+
+	:global([data-theme="dark"]) .cia-proposal-draft pre {
+		background: rgba(15, 23, 42, 0.85);
+		border-color: rgba(255, 255, 255, 0.12);
+		color: #f1f5f9;
+	}
+
+	.cia-proposal-actions {
+		display: flex;
+		justify-content: flex-end;
+		margin-top: 0.25rem;
+	}
+
+	.btn-apply-proposal {
+		background: #10b981;
+		color: #ffffff;
+		border: none;
+		border-radius: 7px;
+		padding: 0.42rem 0.85rem;
+		font-size: 0.78rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.btn-apply-proposal:hover:not(:disabled) {
+		background: #059669;
+	}
+
+	.btn-apply-proposal.applied {
+		background: rgba(16, 185, 129, 0.2);
+		color: #047857;
+		border: 1px solid rgba(16, 185, 129, 0.45);
+		cursor: default;
+	}
+
+	:global([data-theme="dark"]) .btn-apply-proposal.applied {
+		color: #6ee7b7;
+	}
+
+	.cia-chat-error {
+		font-size: 0.78rem;
+		font-weight: 600;
+		color: #dc2626;
+	}
+
+	:global([data-theme="dark"]) .cia-chat-error {
+		color: #fca5a5;
+	}
+
+	.cia-chat-input-row {
+		display: flex;
+		align-items: stretch;
+		gap: 0.55rem;
+		width: 100%;
+		box-sizing: border-box;
+	}
+
+	.cia-chat-input {
+		flex: 1 1 auto;
+		min-width: 0;
+		box-sizing: border-box;
+		border-radius: 9px;
+		border: 1px solid rgba(148, 163, 184, 0.38);
+		padding: 0.55rem 0.75rem;
+		font-family: inherit;
+		font-size: 0.83rem;
+		line-height: 1.4;
+		resize: vertical;
+		background: rgba(255, 255, 255, 0.9);
+		color: #0f172a;
+	}
+
+	:global([data-theme="dark"]) .cia-chat-input {
+		background: rgba(15, 23, 42, 0.92);
+		border-color: rgba(255, 255, 255, 0.16);
+		color: #f1f5f9;
+	}
+
+	.btn-cia-send {
+		flex-shrink: 0;
+		background: #4f46e5;
+		color: #ffffff;
+		border: none;
+		border-radius: 9px;
+		padding: 0 1rem;
+		font-size: 0.82rem;
+		font-weight: 700;
+		cursor: pointer;
+	}
+
+	.btn-cia-send:hover:not(:disabled) {
+		background: #4338ca;
+	}
+
+	.btn-cia-send:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
 	}
 </style>

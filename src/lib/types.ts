@@ -229,7 +229,7 @@ export interface CopilotoTodoMeta {
   why: string;
   recommendedExecution: 'call' | 'whatsapp' | 'e3_form' | string;
   whatsappDraft: string;
-  suggestedStageChange?: 'NONE' | 'E2' | 'E3' | 'E4' | 'IN' | string;
+  suggestedStageChange?: 'NONE' | 'E2' | 'E3' | 'E4' | 'IN' | 'PAU' | string;
   propertyIds?: string[];
   propertyLinks?: string[];
   e3FormUrl?: string;
