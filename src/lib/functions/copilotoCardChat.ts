@@ -113,8 +113,8 @@ export const CARD_CHAT_RESPONSE_SCHEMA = {
 				},
 				recommendedExecution: {
 					type: 'STRING',
-					enum: ['', 'whatsapp', 'call', 'e3_form'],
-					description: 'Canal recomendado si cambia; cadena vacía si no aplica.'
+					enum: ['NONE', 'whatsapp', 'call', 'e3_form'],
+					description: 'Canal recomendado si cambia; usa NONE si no aplica.'
 				},
 				whatsappDraft: {
 					type: 'STRING',
@@ -122,13 +122,13 @@ export const CARD_CHAT_RESPONSE_SCHEMA = {
 				},
 				suggestedStageChange: {
 					type: 'STRING',
-					enum: ['', 'NONE', 'E2', 'E3', 'E4', 'IN', 'PAU'],
-					description: 'Etapa sugerida de embudo para aprobar manualmente o vacío si no cambia.'
+					enum: ['NONE', 'E2', 'E3', 'E4', 'IN', 'PAU'],
+					description: 'Etapa sugerida de embudo para aprobar manualmente; usa NONE si no cambia.'
 				},
 				coldStep: {
 					type: 'STRING',
-					enum: ['', 'step1_check', 'step2_send_link', 'post_step2_inactive'],
-					description: 'Paso del flujo E3/búsqueda si aplica, o vacío.'
+					enum: ['NONE', 'step1_check', 'step2_send_link', 'post_step2_inactive'],
+					description: 'Paso del flujo E3/búsqueda si aplica; usa NONE si no aplica.'
 				},
 				includeBuscarLink: {
 					type: 'BOOLEAN',
@@ -209,7 +209,7 @@ REGLAS ESTRICTAS DE OPERACIÓN:
    - Paso 1 (coldStep="step1_check"): cuando el cliente NO ha confirmado todavía si quiere recibir el formulario de búsqueda (ej. tratarlo como E2 hacia E3 para preguntarle si quiere el form), redacta un WhatsApp corto y natural preguntándole si le gustaría recibir el enlace para definir lo que busca, SIN incluir URL/link (includeBuscarLink=false), salvo que Enrique pida explícitamente mandar el link ya mismo.
    - Paso 2 (coldStep="step2_send_link"): solo cuando el cliente ya aceptó o Enrique pide incluir el link ahora, pon includeBuscarLink=true e incluye literalmente ${buscarUrl}.
 4. Si el cliente pidió bajar el ritmo, esperar o pausar, propone un WhatsApp cero invasivo y sugiere suggestedStageChange="PAU" si conviene pausarlo 3 meses.
-5. Si Enrique solo hace una pregunta analítica sin pedir cambios a la tarjeta, responde con claridad y pon proposal.hasCardUpdate=false dejando vacíos los campos de proposal.
+5. Si Enrique solo hace una pregunta analítica sin pedir cambios a la tarjeta, responde con claridad, pon proposal.hasCardUpdate=false, deja vacíos action/objective/why/whatsappDraft y usa "NONE" en recommendedExecution, suggestedStageChange y coldStep (y "NONE" en cualquiera de esos campos enum que no cambie).
 6. Si Enrique pide cambiar el mensaje, la estrategia o la acción (ej. reenfocar el lead, redactar otro WhatsApp, pedir el form de búsqueda), pon proposal.hasCardUpdate=true y llena action, objective, why, recommendedExecution, whatsappDraft, suggestedStageChange y coldStep de forma coherente. En whatsappDraft no uses hashtags.
 
 PERFIL DEL CONTACTO (SOLO LECTURA):
@@ -258,13 +258,14 @@ export function normalizeCardChatResponse(rawParsed: any, contactId: string): Ca
 		whatsappDraft = `${whatsappDraft}\n\n${buildBuscarUrl(contactId)}`;
 	}
 
+	const hasStageUpdate = Boolean(suggestedStageChange && suggestedStageChange !== 'NONE');
 	const hasAnyField = Boolean(
 		action ||
 			objective ||
 			why ||
 			whatsappDraft ||
 			recommendedExecution ||
-			suggestedStageChange ||
+			hasStageUpdate ||
 			coldStep
 	);
 

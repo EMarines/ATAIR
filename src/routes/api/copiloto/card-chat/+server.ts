@@ -103,9 +103,10 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
 		});
 
 		const modelConfigs = [
-			{ name: 'gemini-3.1-flash-lite', thinkingZero: true },
-			{ name: 'gemini-3-flash-preview', thinkingZero: true },
-			{ name: 'gemini-2.5-flash', thinkingZero: true }
+			{ name: 'gemini-flash-lite-latest', timeoutMs: 12000 },
+			{ name: 'gemini-3.5-flash-lite', timeoutMs: 14000 },
+			{ name: 'gemini-3.1-flash-lite', timeoutMs: 12000 },
+			{ name: 'gemini-3.5-flash', timeoutMs: 14000 }
 		];
 
 		let lastErrorMsg = 'Ningún modelo respondió con JSON válido.';
@@ -118,9 +119,6 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
 					responseMimeType: 'application/json',
 					responseSchema: CARD_CHAT_RESPONSE_SCHEMA
 				};
-				if (model.thinkingZero) {
-					genConfig.thinkingConfig = { thinkingBudget: 0 };
-				}
 
 				const response = await fetch(
 					`https://generativelanguage.googleapis.com/v1beta/models/${model.name}:generateContent?key=${apiKey}`,
@@ -131,7 +129,7 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
 							contents: [{ parts: [{ text: prompt }] }],
 							generationConfig: genConfig
 						}),
-						signal: AbortSignal.timeout(15000)
+						signal: AbortSignal.timeout(model.timeoutMs)
 					}
 				);
 

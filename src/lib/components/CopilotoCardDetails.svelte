@@ -665,7 +665,7 @@
 										<strong>Canal:</strong> {execLabel(msg.proposal.recommendedExecution)}
 									</div>
 								{/if}
-								{#if msg.proposal.suggestedStageChange}
+								{#if msg.proposal.suggestedStageChange && msg.proposal.suggestedStageChange !== 'NONE'}
 									<div class="cia-proposal-row">
 										<strong>Etapa sugerida:</strong> {msg.proposal.suggestedStageChange}
 									</div>
