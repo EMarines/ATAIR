@@ -344,11 +344,7 @@
 	};
 
 	function handleWhatsAppClick() {
-		if (isPaused) {
-			notifications.warning('Propiedad en pausa/cuarentena. Reactívala antes de enviarla o compartirla.', 5000);
-			return;
-		}
-		if (contToSend && contToSend.telephon) {
+		if (!isPaused && contToSend && contToSend.telephon) {
 			sendWA(contToSend);
 		} else {
 			showPhonePopup = true;
@@ -594,7 +590,9 @@
 	// };
 
 	const followLink = () => {
-		if (property?.public_url) {
+		if (isPaused && property?.public_id) {
+			window.open(getProposalUrl(property.public_id, 'Vista_Previa'), '_blank');
+		} else if (property?.public_url) {
 			window.open(property.public_url, '_blank');
 		} else if (property?.public_id) {
 			window.open(getProposalUrl(property.public_id), '_blank');
@@ -905,13 +903,6 @@
 	}
 
 	function openShareHubModal() {
-		if (isPaused) {
-			notifications.warning(
-				`Propiedad con estatus "${currentStatusMeta.label}". Cámbiala a Publicada antes de compartirla.`,
-				5000
-			);
-			return;
-		}
 		shareHubTab = 'con_datos';
 		shareHubFeedback = '';
 		showShareHubModal = true;
@@ -960,12 +951,20 @@
 	}
 
 	async function copyShareHubLink() {
-		const url =
-			shareHubTab === 'con_datos'
-				? property?.public_id
-					? getProposalUrl(property.public_id)
-					: getPublicSocialUrl(property)
-				: getPublicSocialUrl(property);
+		let url = '';
+		if (isPaused && property?.public_id) {
+			url =
+				shareHubTab === 'con_datos'
+					? getProposalUrl(property.public_id, 'Cliente')
+					: getProposalUrl(property.public_id, 'Colega');
+		} else {
+			url =
+				shareHubTab === 'con_datos'
+					? property?.public_id
+						? getProposalUrl(property.public_id)
+						: getPublicSocialUrl(property)
+					: getPublicSocialUrl(property);
+		}
 		try {
 			await navigator.clipboard.writeText(url);
 			shareHubFeedback = `✅ Enlace copiado: ${url}`;
@@ -1119,7 +1118,6 @@
 					<button
 						type="button"
 						class="eb-pill-btn eb-pill-primary"
-						class:eb-pill-muted={isPaused}
 						on:click={openShareHubModal}
 					>
 						<i class="fa-solid fa-share-nodes"></i>
@@ -1998,6 +1996,12 @@
 				{/if}
 			</p>
 
+			{#if isPaused}
+				<div class="eb-share-private-notice">
+					🔒 Estatus actual: <strong>{currentStatusMeta.label}</strong> · Solo visible para quien reciba el enlace personalizado (oculta del catálogo público, FB/IG y Marketplace).
+				</div>
+			{/if}
+
 			<div class="eb-share-grid">
 				<button type="button" class="eb-share-action-btn" on:click={launchShareHubWhatsApp}>
 					<i class="fa-brands fa-whatsapp eb-ic-wa"></i>
@@ -2009,12 +2013,22 @@
 					<span>Copiar enlace</span>
 				</button>
 
-				<button type="button" class="eb-share-action-btn" on:click={launchShareHubSocial}>
+				<button
+					type="button"
+					class="eb-share-action-btn"
+					disabled={isPaused}
+					on:click={launchShareHubSocial}
+				>
 					<i class="fa-brands fa-facebook eb-ic-fb"></i>
 					<span>Facebook / IG</span>
 				</button>
 
-				<button type="button" class="eb-share-action-btn" on:click={launchShareHubMarketplace}>
+				<button
+					type="button"
+					class="eb-share-action-btn"
+					disabled={isPaused}
+					on:click={launchShareHubMarketplace}
+				>
 					<i class="fa-solid fa-store eb-ic-mp"></i>
 					<span>
 						Marketplace
@@ -3980,9 +3994,24 @@
 		transition: all 0.15s ease;
 	}
 
-	.eb-share-action-btn:hover {
+	.eb-share-action-btn:hover:not(:disabled) {
 		border-color: rgba(129, 140, 248, 0.65);
 		background: rgba(51, 65, 85, 0.9);
+	}
+
+	.eb-share-action-btn:disabled {
+		opacity: 0.45;
+		cursor: not-allowed;
+	}
+
+	.eb-share-private-notice {
+		padding: 0.55rem 0.75rem;
+		border-radius: 8px;
+		background: rgba(245, 158, 11, 0.16);
+		border: 1px solid rgba(245, 158, 11, 0.42);
+		color: #fef3c7;
+		font-size: 0.78rem;
+		line-height: 1.4;
 	}
 
 	.eb-ic-wa { color: #22c55e; }
