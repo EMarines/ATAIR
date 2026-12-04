@@ -27,6 +27,7 @@
 	}
 
 	$: meta = (todoItem.copilotoMeta || {}) as CopilotoTodoMeta;
+	$: isInactiveOnlyCard = meta.coldStep === 'post_step2_inactive' && !draftText.trim();
 
 	let lastTodoId = todoItem?.id || '';
 	let draftText = todoItem.copilotoMeta?.whatsappDraft || '';
@@ -182,13 +183,15 @@
 				const isPausedCard = meta.stage === 'PAU' || Boolean(meta.isPausedCheckIn);
 				const actionLabel = isPausedCard
 					? 'Chequeo trimestral Pausado (Copiloto): '
-					: meta.coldStep === 'step1_check'
-						? 'Reactivación E3 Paso 1 (Copiloto): '
-						: meta.coldStep === 'step2_send_link'
-							? 'Reactivación E3 Paso 2 - Link /buscar (Copiloto): '
-							: meta.stage === 'E3'
-								? 'Formulario E3 enviado por WhatsApp: '
-								: 'WhatsApp Copiloto enviado: ';
+					: meta.isE4SaturationCheckIn
+						? 'Chequeo anti-saturación E4 (Copiloto): '
+						: meta.coldStep === 'step1_check'
+							? 'Reactivación E3 Paso 1 (Copiloto): '
+							: meta.coldStep === 'step2_send_link'
+								? 'Reactivación E3 Paso 2 - Link /buscar (Copiloto): '
+								: meta.stage === 'E3'
+									? 'Formulario E3 enviado por WhatsApp: '
+									: 'WhatsApp Copiloto enviado: ';
 				await infoToBinnacle({
 					date: Date.now(),
 					to: meta.contactId,
@@ -465,18 +468,25 @@
 			{#if meta.telephon}
 				<span class="lead-phone">📞 {meta.telephon}</span>
 			{/if}
-			{#if meta.isColdOver180Days || meta.coldStep}
+			{#if meta.isE4SaturationCheckIn}
+				<span class="e4-sat-pill" title="Candado anti-saturación E4 (#624)">
+					🛑 E4 · Chequeo anti-saturación
+				</span>
+			{/if}
+			{#if meta.isColdOver180Days || meta.isColdOver2y || meta.coldStep}
 				<span
 					class="cold-pill"
 					class:cold-pill-hot={meta.repliedToStep1}
-					title="Estrategia unificada E3 en 2 pasos"
+					title={meta.isColdOver2y ? 'Regla contactos >2 años sin contacto (5 días)' : 'Estrategia unificada E3 en 2 pasos'}
 				>
 					{#if meta.repliedToStep1}
 						🔥 Respondió Paso 1 · Enviar link
 					{:else if meta.coldStep === 'post_step2_inactive'}
 						🚫 Depurar a Inactivo (IN)
 					{:else if meta.coldStep === 'step2_send_link'}
-						🔗 {meta.isColdOver180Days ? '>180d' : 'E3'} · Paso 2/2 (Con link)
+						🔗 {meta.isColdOver2y ? '>2 años · Paso 2/2 (5d · Despedida + link)' : `${meta.isColdOver180Days ? '>180d' : 'E3'} · Paso 2/2 (Con link)`}
+					{:else if meta.isColdOver2y}
+						🕰️ &gt;2 años · Paso 1/2 (Sin link)
 					{:else if meta.isColdOver180Days}
 						❄️ &gt;180d · Paso 1/2 (Sin link)
 					{:else}
@@ -520,7 +530,7 @@
 		</div>
 	</div>
 
-	{#if meta.suggestedStageChange && meta.suggestedStageChange !== 'NONE'}
+	{#if !isInactiveOnlyCard && meta.suggestedStageChange && meta.suggestedStageChange !== 'NONE'}
 		<div class="stage-suggest-box">
 			{#if meta.suggestedStageChange === 'PAU'}
 				<span>⚡ Sugerencia de embudo: pausar contacto 3 meses (<strong>PAU</strong>)</span>
@@ -537,6 +547,27 @@
 	{/if}
 
 	<div class="action-section">
+		{#if isInactiveOnlyCard}
+			<div class="inactive-only-box">
+				<div class="inactive-only-text">
+					🚫 Ciclo de seguimiento agotado sin respuesta. No es necesario enviar otro mensaje; solo márcalo como <strong>Inactivo (IN)</strong>.
+				</div>
+				<div class="inactive-only-actions">
+					<button type="button" class="btn-exec btn-inactive-primary" on:click={applySuggestedStageChange} disabled={isBusy}>
+						🚫 Mover a Inactivo (IN)
+					</button>
+					<button
+						type="button"
+						class="btn-exec btn-pause"
+						on:click={pauseContact3Months}
+						disabled={isBusy}
+						title="O pausarlo 3 meses si indicó que retoma después"
+					>
+						⏸️ Pausar 3m
+					</button>
+				</div>
+			</div>
+		{:else}
 		<div class="info-label">💬 Mensaje WhatsApp Redactado (Editable)</div>
 		<textarea
 			class="draft-textarea"
@@ -573,6 +604,8 @@
 					<i class="fa-brands fa-whatsapp"></i>
 					{#if meta.stage === 'PAU' || meta.isPausedCheckIn}
 						Enviar chequeo 3m (Mantiene pausa)
+					{:else if meta.isE4SaturationCheckIn}
+						Enviar chequeo anti-saturación (Sin links)
 					{:else if meta.coldStep === 'step1_check'}
 						Enviar Paso 1 por WhatsApp (Sin link)
 					{:else if meta.coldStep === 'step2_send_link'}
@@ -628,6 +661,7 @@
 				{/if}
 			{/if}
 		</div>
+		{/if}
 
 		{#if feedbackMsg}
 			<div class="feedback-line">{feedbackMsg}</div>
@@ -857,6 +891,52 @@
 
 	:global([data-theme="dark"]) .cold-pill-hot {
 		color: #fca5a5;
+	}
+
+	.e4-sat-pill {
+		font-size: 0.72rem;
+		padding: 2px 8px;
+		border-radius: 6px;
+		background: rgba(239, 68, 68, 0.14);
+		color: #dc2626;
+		font-weight: 700;
+	}
+
+	:global([data-theme="dark"]) .e4-sat-pill {
+		color: #fca5a5;
+	}
+
+	.inactive-only-box {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+		padding: 0.8rem 0.95rem;
+		border-radius: 9px;
+		background: rgba(239, 68, 68, 0.09);
+		border: 1px solid rgba(239, 68, 68, 0.35);
+	}
+
+	.inactive-only-text {
+		font-size: 0.84rem;
+		line-height: 1.45;
+	}
+
+	.inactive-only-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.55rem;
+		align-items: center;
+	}
+
+	.btn-inactive-primary {
+		background: #dc2626;
+		color: #ffffff;
+		flex: 1 1 auto;
+		min-width: 190px;
+	}
+
+	.btn-inactive-primary:hover:not(:disabled) {
+		background: #b91c1c;
 	}
 
 	.btn-copy-link {

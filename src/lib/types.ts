@@ -252,10 +252,12 @@ export interface CopilotoTodoMeta {
   missingProfileFields?: string[];
   askIfSellingProperty?: boolean;
   isColdOver180Days?: boolean;
+  isColdOver2y?: boolean;
   coldStep?: 'step1_check' | 'step2_send_link' | 'post_step2_inactive' | string;
   repliedToStep1?: boolean;
   daysSinceLastTouch?: number | null;
   lastTouchMs?: number | null;
+  isE4SaturationCheckIn?: boolean;
   isPausedCheckIn?: boolean;
   pausedReactivateAt?: number | null;
   proposedClose?: boolean;

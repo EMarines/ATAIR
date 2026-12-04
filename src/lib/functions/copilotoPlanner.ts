@@ -18,6 +18,10 @@ export const COLD_REACTIVATION_DAYS = 180;
 export const COLD_REACTIVATION_MS = COLD_REACTIVATION_DAYS * 86_400_000;
 export const COLD_STEP2_WAIT_HOURS = 48;
 export const COLD_STEP2_WAIT_MS = COLD_STEP2_WAIT_HOURS * 3600_000;
+export const COLD_OVER2Y_STEP2_WAIT_DAYS = 5;
+export const COLD_OVER2Y_STEP2_WAIT_MS = COLD_OVER2Y_STEP2_WAIT_DAYS * 86_400_000;
+export const E4_MAX_UNANSWERED_SEND_ROUNDS = 3;
+export const TWO_YEARS_MS = 2 * 365 * 86_400_000;
 export const E1_E2_MAX_DAYS = 30;
 export const E1_E2_MAX_MS = E1_E2_MAX_DAYS * 86_400_000;
 export const CALL_RETRY_WAIT_HOURS = 48;
@@ -31,6 +35,7 @@ export const PAUSE_CHECKIN_MS = PAUSE_CHECKIN_DAYS * 86_400_000;
 export interface ColdReactivationState {
 	isUnifiedE3Flow: boolean;
 	isColdOver180Days: boolean;
+	isColdOver2y?: boolean;
 	coldStep?: CopilotoColdStep;
 	inactiveTrigger?: CopilotoInactiveTrigger;
 	unansweredOutboundDays?: number;
@@ -52,6 +57,10 @@ export interface ContactActivitySnapshot {
 	completedCopilotoCountWithoutReply: number;
 	lastCompletedSendOptionsMs: number | null;
 	unansweredOutboundDays: number;
+	unansweredPropertySendRounds: number;
+	lastPropertySendMs: number | null;
+	lastE4SaturationCheckInMs: number | null;
+	lastNonReactivationTouchMs: number;
 }
 
 export function normalizePhoneKey(raw: unknown): string {
@@ -69,6 +78,21 @@ function normalizeActionText(raw: unknown): string {
 		.trim();
 }
 
+export function formatPropertyTypePhrase(selecTP?: string, propCont?: string): string {
+	const tp = normalizeActionText(selecTP);
+	const raw = tp || normalizeActionText(propCont);
+	if (raw.includes('casa') || raw.includes('residencia')) return 'una casa';
+	if (raw.includes('depart') || raw.includes('depto')) return 'un departamento';
+	if (raw.includes('terreno') || raw.includes('lote')) return 'un terreno';
+	if (raw.includes('local')) return 'un local';
+	if (raw.includes('bodega') || raw.includes('nave')) return 'una bodega';
+	if (raw.includes('oficina')) return 'una oficina';
+	if (raw.includes('edificio')) return 'un edificio';
+	if (raw.includes('rancho')) return 'un rancho';
+	if (raw.includes('quinta')) return 'una quinta';
+	return 'una propiedad';
+}
+
 export function isColdStep1Binnacle(entry: Binnacle): boolean {
 	const act = normalizeActionText(entry?.action);
 	if (
@@ -80,10 +104,36 @@ export function isColdStep1Binnacle(entry: Binnacle): boolean {
 	}
 	if (isInboundBinnacleEntry(entry)) return false;
 	const com = normalizeActionText((entry as any)?.comment || (entry as any)?.summary || (entry as any)?.content || '');
+	if (
+		com.includes('hace algun tiempo nos contactaste buscando') &&
+		com.includes('sigues buscando') &&
+		!com.includes('/buscar')
+	) {
+		return true;
+	}
 	return (
 		com.includes('herramienta rapida') &&
 		!com.includes('/buscar') &&
 		(com.includes('te interesa') || com.includes('que te la comparta') || com.includes('30 seg'))
+	);
+}
+
+export function isPropertySendBinnacle(entry: Binnacle): boolean {
+	if (isInboundBinnacleEntry(entry)) return false;
+	const act = normalizeActionText(entry?.action);
+	return (
+		act.includes('propiedad enviada') ||
+		act.includes('propuesta enviada') ||
+		act.includes('enviada por whatsapp')
+	);
+}
+
+export function isE4SaturationCheckInBinnacle(entry: Binnacle): boolean {
+	if (isInboundBinnacleEntry(entry)) return false;
+	const act = normalizeActionText(entry?.action);
+	return (
+		act.includes('chequeo anti-saturacion e4') ||
+		act.includes('chequeo anti saturacion e4')
 	);
 }
 
@@ -171,6 +221,8 @@ export function getContactActivitySnapshot(
 	let lastOutboundMs = baseOutbound;
 	let lastInboundMs = baseInbound;
 	let lastBinnacleMs = 0;
+	let lastNonReactivationTouchMs = baseInbound;
+	let latestReactivationStepMs = 0;
 
 	for (const b of contactBinnacles || []) {
 		if (contactId && b?.to && String(b.to).trim() !== contactId) continue;
@@ -179,8 +231,14 @@ export function getContactActivitySnapshot(
 		if (ms > lastBinnacleMs) lastBinnacleMs = ms;
 		if (isInboundBinnacleEntry(b)) {
 			if (ms > lastInboundMs) lastInboundMs = ms;
+			if (ms > lastNonReactivationTouchMs) lastNonReactivationTouchMs = ms;
 		} else {
 			if (ms > lastOutboundMs) lastOutboundMs = ms;
+			if (isColdStep1Binnacle(b) || isColdStep2Binnacle(b)) {
+				if (ms > latestReactivationStepMs) latestReactivationStepMs = ms;
+			} else if (ms > lastNonReactivationTouchMs) {
+				lastNonReactivationTouchMs = ms;
+			}
 		}
 	}
 
@@ -197,20 +255,50 @@ export function getContactActivitySnapshot(
 				getContactCreatedAtMs((todo as any)?.createdAt) ??
 				0;
 			if (doneMs > lastOutboundMs) lastOutboundMs = doneMs;
+			const isReactivationStepTodo =
+				meta?.coldStep === 'step1_check' || meta?.coldStep === 'step2_send_link';
+			if (isReactivationStepTodo) {
+				if (doneMs > latestReactivationStepMs) latestReactivationStepMs = doneMs;
+			} else if (doneMs > lastNonReactivationTouchMs) {
+				lastNonReactivationTouchMs = doneMs;
+			}
 		}
+	}
+
+	// Si lastContact solo refleja el disparo del Paso 1/Paso 2 de reactivación, no invalida la ventana de >2 años
+	const baseOutboundIsReactivationOnly =
+		baseOutbound > 0 &&
+		latestReactivationStepMs > 0 &&
+		Math.abs(baseOutbound - latestReactivationStepMs) <= 5 * 60_000;
+	if (baseOutbound > lastNonReactivationTouchMs && !baseOutboundIsReactivationOnly) {
+		lastNonReactivationTouchMs = baseOutbound;
 	}
 
 	let callsWithoutReply = 0;
 	let lastCallMs: number | null = null;
+	let lastPropertySendMs: number | null = null;
+	let lastE4SaturationCheckInMs: number | null = null;
 	const callBinnacleDateKeys = new Set<string>();
 	const outboundTouchDateKeys = new Set<string>();
+	const propertySendDateKeys = new Set<string>();
 	for (const b of contactBinnacles || []) {
 		if (contactId && b?.to && String(b.to).trim() !== contactId) continue;
 		const ms = getContactCreatedAtMs((b as any)?.date ?? (b as any)?.createdAt) ?? 0;
+		if (isE4SaturationCheckInBinnacle(b) && ms > 0) {
+			if (lastE4SaturationCheckInMs === null || ms > lastE4SaturationCheckInMs) {
+				lastE4SaturationCheckInMs = ms;
+			}
+		}
 		if (lastInboundMs > 0 && ms > 0 && ms <= lastInboundMs) continue;
 		if (isInboundBinnacleEntry(b)) continue;
 		if (ms > 0 && isOutboundContactTouchBinnacle(b)) {
 			outboundTouchDateKeys.add(getChihuahuaDateKey(ms));
+		}
+		if (ms > 0 && isPropertySendBinnacle(b)) {
+			propertySendDateKeys.add(getChihuahuaDateKey(ms));
+			if (lastPropertySendMs === null || ms > lastPropertySendMs) {
+				lastPropertySendMs = ms;
+			}
 		}
 		if (isCallBinnacleEntry(b)) {
 			callsWithoutReply++;
@@ -238,6 +326,11 @@ export function getContactActivitySnapshot(
 				getContactCreatedAtMs(meta?.executedAt) ??
 				getContactCreatedAtMs((todo as any)?.createdAt) ??
 				0;
+			if (meta?.isE4SaturationCheckIn && doneMs > 0) {
+				if (lastE4SaturationCheckInMs === null || doneMs > lastE4SaturationCheckInMs) {
+					lastE4SaturationCheckInMs = doneMs;
+				}
+			}
 			if (lastInboundMs > 0 && doneMs > 0 && doneMs <= lastInboundMs) continue;
 
 			completedCopilotoCountWithoutReply++;
@@ -251,8 +344,12 @@ export function getContactActivitySnapshot(
 				meta?.e2Step === 'send_options' ||
 				(Array.isArray(meta?.propertyIds) && meta.propertyIds.length > 0);
 			if (isSendOptionsTodo && doneMs > 0) {
+				propertySendDateKeys.add(getChihuahuaDateKey(doneMs));
 				if (lastCompletedSendOptionsMs === null || doneMs > lastCompletedSendOptionsMs) {
 					lastCompletedSendOptionsMs = doneMs;
+				}
+				if (lastPropertySendMs === null || doneMs > lastPropertySendMs) {
+					lastPropertySendMs = doneMs;
 				}
 			}
 
@@ -284,7 +381,11 @@ export function getContactActivitySnapshot(
 		lastCallMs,
 		completedCopilotoCountWithoutReply,
 		lastCompletedSendOptionsMs,
-		unansweredOutboundDays: outboundTouchDateKeys.size
+		unansweredOutboundDays: outboundTouchDateKeys.size,
+		unansweredPropertySendRounds: propertySendDateKeys.size,
+		lastPropertySendMs,
+		lastE4SaturationCheckInMs,
+		lastNonReactivationTouchMs
 	};
 }
 
@@ -308,9 +409,11 @@ export function evaluateColdReactivationState(
 	contactBinnacles: Binnacle[],
 	existingTodos: Todo[] = [],
 	nowMs: number = Date.now(),
-	options: { forceE3Flow?: boolean } = {}
+	options: { forceE3Flow?: boolean; isColdOver2y?: boolean } = {}
 ): ColdReactivationState {
 	const contactId = String(contact?.id || '').trim();
+	const isOver2yFlag = Boolean(options.isColdOver2y);
+	const step2WaitMs = isOver2yFlag ? COLD_OVER2Y_STEP2_WAIT_MS : COLD_STEP2_WAIT_MS;
 	const createdAtMs =
 		contact?.createdAtMs !== undefined
 			? contact.createdAtMs
@@ -379,6 +482,7 @@ export function evaluateColdReactivationState(
 		return {
 			isUnifiedE3Flow: true,
 			isColdOver180Days: isOver180Days,
+			isColdOver2y: isOver2yFlag,
 			coldStep: 'post_step2_inactive',
 			inactiveTrigger: 'unanswered_touches',
 			unansweredOutboundDays: activity.unansweredOutboundDays,
@@ -406,6 +510,7 @@ export function evaluateColdReactivationState(
 			return {
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
+				isColdOver2y: isOver2yFlag,
 				coldStep: 'step2_send_link',
 				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: true,
@@ -421,6 +526,7 @@ export function evaluateColdReactivationState(
 			return {
 				isUnifiedE3Flow: false,
 				isColdOver180Days: false,
+				isColdOver2y: false,
 				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: true,
 				waitingForStep2: false,
@@ -432,10 +538,11 @@ export function evaluateColdReactivationState(
 		}
 
 		const elapsedSinceStep1 = nowMs - lastStep1Ms;
-		if (elapsedSinceStep1 < COLD_STEP2_WAIT_MS) {
+		if (elapsedSinceStep1 < step2WaitMs) {
 			return {
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
+				isColdOver2y: isOver2yFlag,
 				unansweredOutboundDays: activity.unansweredOutboundDays,
 				repliedToStep1: false,
 				waitingForStep2: true,
@@ -449,6 +556,7 @@ export function evaluateColdReactivationState(
 		return {
 			isUnifiedE3Flow: true,
 			isColdOver180Days: isOver180Days,
+			isColdOver2y: isOver2yFlag,
 			coldStep: 'step2_send_link',
 			unansweredOutboundDays: activity.unansweredOutboundDays,
 			repliedToStep1: false,
@@ -468,6 +576,7 @@ export function evaluateColdReactivationState(
 				return {
 					isUnifiedE3Flow: true,
 					isColdOver180Days: isOver180Days,
+					isColdOver2y: isOver2yFlag,
 					unansweredOutboundDays: activity.unansweredOutboundDays,
 					repliedToStep1: false,
 					waitingForStep2: false,
@@ -481,6 +590,7 @@ export function evaluateColdReactivationState(
 			return {
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
+				isColdOver2y: isOver2yFlag,
 				coldStep: 'post_step2_inactive',
 				inactiveTrigger: 'post_step2',
 				unansweredOutboundDays: activity.unansweredOutboundDays,
@@ -495,10 +605,11 @@ export function evaluateColdReactivationState(
 	}
 
 	// 3. Si aplica flujo E3 (forzado por etapa E3, >30d/2 llam., o >180d) -> Paso 1 sin link
-	if (options.forceE3Flow || isOver180Days) {
+	if (options.forceE3Flow || isOver180Days || isOver2yFlag) {
 		return {
 			isUnifiedE3Flow: true,
 			isColdOver180Days: isOver180Days,
+			isColdOver2y: isOver2yFlag,
 			coldStep: 'step1_check',
 			unansweredOutboundDays: activity.unansweredOutboundDays,
 			repliedToStep1: false,
@@ -513,6 +624,7 @@ export function evaluateColdReactivationState(
 	return {
 		isUnifiedE3Flow: false,
 		isColdOver180Days: false,
+		isColdOver2y: false,
 		unansweredOutboundDays: activity.unansweredOutboundDays,
 		repliedToStep1: false,
 		waitingForStep2: false,
@@ -569,6 +681,8 @@ export interface CopilotoCandidate {
 	hasUnansweredInbound?: boolean;
 	daysSinceLastTouch?: number | null;
 	lastTouchMs?: number;
+	isE4SaturationCheckIn?: boolean;
+	unansweredPropertySendRounds?: number;
 	isPausedCheckIn?: boolean;
 	pausedReactivateAt?: number | null;
 }
@@ -749,6 +863,8 @@ function buildCandidateRecord(
 		hasUnansweredInbound?: boolean;
 		daysSinceLastTouch?: number | null;
 		lastTouchMs?: number;
+		isE4SaturationCheckIn?: boolean;
+		unansweredPropertySendRounds?: number;
 		isPausedCheckIn?: boolean;
 		pausedReactivateAt?: number | null;
 	}
@@ -795,6 +911,8 @@ function buildCandidateRecord(
 		hasUnansweredInbound: extra?.hasUnansweredInbound,
 		daysSinceLastTouch: extra?.daysSinceLastTouch,
 		lastTouchMs: extra?.lastTouchMs ?? 0,
+		isE4SaturationCheckIn: extra?.isE4SaturationCheckIn,
+		unansweredPropertySendRounds: extra?.unansweredPropertySendRounds,
 		isPausedCheckIn: extra?.isPausedCheckIn,
 		pausedReactivateAt: extra?.pausedReactivateAt,
 		...(includeBuscarLink
@@ -951,6 +1069,7 @@ export function planCopilotoCandidates(
 
 		// E4 (Búsqueda Activa): todo el inventario compatible no enviado, con prioridad MH -> EB -> Sinergias.
 		// Enfriamiento diario de 20h para E4 (fast-track inmediato si responde; el envío manual desde ficha de propiedad recién subida rompe la regla).
+		// Candado anti-saturación (#624): si acumula >= 3 rondas/días de envío sin respuesta, pausar links y enviar 1 chequeo breve.
 		if (within2y && badge.text === 'E4') {
 			const e4CooldownMs = Math.min(gracePeriodMs, 20 * 3600_000);
 			if (
@@ -961,6 +1080,31 @@ export function planCopilotoCandidates(
 				skippedGracePeriod++;
 				continue;
 			}
+
+			const isE4Saturated =
+				!activity.hasUnansweredInbound &&
+				activity.unansweredPropertySendRounds >= E4_MAX_UNANSWERED_SEND_ROUNDS;
+
+			if (isE4Saturated) {
+				const alreadySentCheckIn =
+					activity.lastE4SaturationCheckInMs !== null &&
+					activity.lastE4SaturationCheckInMs >= (activity.lastPropertySendMs ?? 0) &&
+					activity.lastInboundMs <= activity.lastE4SaturationCheckInMs;
+				if (alreadySentCheckIn) {
+					skippedGracePeriod++;
+					continue;
+				}
+				e4List.push(
+					buildCandidateRecord(contact, 'E4', 3, false, [], baseUrl, {
+						hasUnansweredInbound: false,
+						lastTouchMs: activity.lastTouchMs,
+						isE4SaturationCheckIn: true,
+						unansweredPropertySendRounds: activity.unansweredPropertySendRounds
+					})
+				);
+				continue;
+			}
+
 			const matches = matchPropertiesForContact(contact, properties, {
 				synergyOnly: false,
 				prioritizeInventory: true,
@@ -1000,19 +1144,23 @@ export function planCopilotoCandidates(
 					activity.completedCopilotoCountWithoutReply >= 3 ||
 					activity.unansweredOutboundDays >= UNANSWERED_TOUCH_DAYS_TO_INACTIVE) &&
 					!activity.hasUnansweredInbound));
+		const latestBaseTouchMs = Math.max(activity.lastNonReactivationTouchMs, createdAtMs ?? 0);
+		const isOver2yNoTouch =
+			!within2y && (latestBaseTouchMs === 0 || nowMs - latestBaseTouchMs >= TWO_YEARS_MS);
 		const forceE3Flow = !within2y || badge.text === 'E3' || isE1OrE2ToE3;
 		const effectiveStage = !within2y ? 'E3' : badge.text;
 
-		// Regla unificada E3 (aplica a todo E3, E1/E2 >30d / >=2 llam. / >=5 días sin respuesta, y >180d)
+		// Regla unificada E3 (aplica a todo E3, E1/E2 >30d / >=2 llam. / >=5 días sin respuesta, >180d, y >2 años sin contacto)
 		const coldState =
 			effectiveStage === 'E1' || effectiveStage === 'E2' || effectiveStage === 'E3'
 				? evaluateColdReactivationState(contact, contactBinnacles, existingTodos, nowMs, {
-						forceE3Flow
+						forceE3Flow,
+						isColdOver2y: isOver2yNoTouch
 					})
 				: null;
 
 		if (coldState?.waitingForStep2 || coldState?.waitingAfterStep2) {
-			// Dentro de ventana de espera (48h tras Paso 1 o 6d tras Paso 2)
+			// Dentro de ventana de espera (48h tras Paso 1, 5d tras Paso 1 >2y, o 6d tras Paso 2)
 			skippedGracePeriod++;
 			continue;
 		}
@@ -1050,7 +1198,7 @@ export function planCopilotoCandidates(
 
 		// Leads con más de 2 años (o sin fecha) se tratan como E3 en cola fría
 		if (!within2y) {
-			e3ColdPool.push(buildCandidateRecord(contact, 'E3', 4, true, [], baseUrl, coldExtra));
+			e3ColdPool.push(buildCandidateRecord(contact, 'E3', 4, isOver2yNoTouch, [], baseUrl, coldExtra));
 			continue;
 		}
 
