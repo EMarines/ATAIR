@@ -4,6 +4,12 @@
   import { onMount } from 'svelte';
   import { goto } from '$app/navigation';
   import { userProfile, userStore, isEmailAdmin } from '$lib/firebase/authManager';
+  import {
+    computeCompletedTasksStats,
+    isIgnoredTodoTitle,
+    parseTodoTimestampMs,
+    type CompletedTasksStats
+  } from '$lib/functions/todoMetrics';
 
   $: isAdmin = isEmailAdmin($userProfile?.email) || isEmailAdmin($userStore?.email) || $userProfile?.role === 'admin';
 
@@ -121,10 +127,14 @@
     timeString?: string;
     notes?: string;
     isCompleted?: boolean;
+    completedAt?: number | null;
+    updatedAt?: number;
     googleTaskId?: string;
   }
+  let allTodos: AgendaTodo[] = [];
   let pendingTodos: AgendaTodo[] = [];
   let isUpdatingTodo = false;
+  $: completedTaskStats = computeCompletedTasksStats(allTodos);
 
   // Table Search & Filter State
   let searchQuery = '';
@@ -261,13 +271,14 @@
         ...d.data(),
         endTask: Number(d.data().endTask)
       })) as AgendaTodo[];
+      allTodos = list;
 
       const todayEnd = new Date();
       todayEnd.setHours(23, 59, 59, 999);
 
       pendingTodos = list
         .filter((t) => {
-          if (t.isCompleted || !t.task) return false;
+          if (t.isCompleted || !t.task || isIgnoredTodoTitle(t.task)) return false;
           if (!t.endTask || isNaN(Number(t.endTask))) return true;
           const itemDate = new Date(Number(t.endTask));
           return itemDate.getTime() <= todayEnd.getTime();
@@ -312,6 +323,7 @@
             await updateDoc(doc(db, 'todos', existing.id), {
               task: t.title || t.task || 'Tarea Google Tasks',
               isCompleted: isDone,
+              completedAt: isDone ? (parseTodoTimestampMs(t.completed) ?? existing.completedAt ?? Date.now()) : null,
               notes: t.notes || '',
               updatedAt: Date.now()
             });
@@ -352,11 +364,20 @@
     isUpdatingTodo = true;
     try {
       const newStatus = !todoItem.isCompleted;
+      const nowMs = Date.now();
+      const completedAtVal = newStatus ? nowMs : null;
       await updateDoc(doc(db, 'todos', todoItem.id), {
-        isCompleted: newStatus
+        isCompleted: newStatus,
+        completedAt: completedAtVal,
+        updatedAt: nowMs
       });
 
       pendingTodos = pendingTodos.filter((t) => t.id !== todoItem.id);
+      allTodos = allTodos.map((t) =>
+        t.id === todoItem.id
+          ? { ...t, isCompleted: newStatus, completedAt: completedAtVal, updatedAt: nowMs }
+          : t
+      );
 
       if (todoItem.googleTaskId) {
         fetch('/api/tasks/google-sync', {
@@ -641,6 +662,22 @@
             <button class="btn-widget-link" on:click={() => goto('/agenda')} title="Ir a la Agenda completa">
               Ver Agenda ↗
             </button>
+          </div>
+
+          <div class="completed-stats-strip" title="Tareas completadas acumuladas por día, semana y mes">
+            <span class="completed-strip-title">Completadas:</span>
+            <div class="completed-stat-chip">
+              <span class="completed-stat-val">{completedTaskStats.today}</span>
+              <span class="completed-stat-lbl">Hoy</span>
+            </div>
+            <div class="completed-stat-chip">
+              <span class="completed-stat-val">{completedTaskStats.thisWeek}</span>
+              <span class="completed-stat-lbl">Semana</span>
+            </div>
+            <div class="completed-stat-chip">
+              <span class="completed-stat-val">{completedTaskStats.thisMonth}</span>
+              <span class="completed-stat-lbl">Mes</span>
+            </div>
           </div>
 
           <div class="agenda-todos-list">
@@ -1784,6 +1821,60 @@
   .btn-widget-link:hover {
     text-decoration: underline;
     opacity: 0.85;
+  }
+
+  .completed-stats-strip {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    margin-bottom: 0.75rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: 9px;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px solid rgba(16, 185, 129, 0.22);
+  }
+
+  .completed-strip-title {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #059669;
+    margin-right: 0.15rem;
+  }
+
+  :global([data-theme="dark"]) .completed-strip-title {
+    color: #34d399;
+  }
+
+  .completed-stat-chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.28rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.7);
+    border: 1px solid rgba(16, 185, 129, 0.25);
+  }
+
+  :global([data-theme="dark"]) .completed-stat-chip {
+    background: rgba(15, 23, 42, 0.65);
+    border-color: rgba(16, 185, 129, 0.3);
+  }
+
+  .completed-stat-val {
+    font-size: 0.78rem;
+    font-weight: 800;
+    color: #059669;
+  }
+
+  :global([data-theme="dark"]) .completed-stat-val {
+    color: #34d399;
+  }
+
+  .completed-stat-lbl {
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--text-muted, #64748b);
   }
 
   .agenda-todos-list {

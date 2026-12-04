@@ -6,6 +6,12 @@
   import { systStatus, todoStore } from '$lib/stores/dataStore'
   import CopilotoCardDetails from '$lib/components/CopilotoCardDetails.svelte';
   import type { CopilotoAnalyzedCard } from '$lib/functions/copilotoAnalyzer';
+  import {
+    computeCompletedTasksStats,
+    getTodoCompletedMs,
+    isIgnoredTodoTitle,
+    isTodoCompletedToday
+  } from '$lib/functions/todoMetrics';
  
   interface TodoFormState {
       id?: string;
@@ -228,20 +234,11 @@
   }
 
   function isIgnoredEvent(rawTitle?: string | null): boolean {
-    if (!rawTitle) return false;
-    const s = String(rawTitle).trim().toLowerCase();
-    return (
-      s.startsWith('día especial de') ||
-      s.startsWith('dia especial de') ||
-      s.startsWith('cumpleaños de') ||
-      s.startsWith('cumpleanos de') ||
-      s.includes('feliz cumpleaños') ||
-      s.includes('feliz cumpleanos') ||
-      s.startsWith('aniversario de')
-    );
+    return isIgnoredTodoTitle(rawTitle);
   }
 
   let selectedFilter: 'MY_DAY' | 'ALL' | 'COPILOTO' | 'TASKS' | 'CALENDAR' | 'CRM' = 'MY_DAY';
+  let completedScope: 'TODAY' | 'ALL' = 'TODAY';
   let hideCompleted: boolean = false;
   let expandedCopilotoId: string | null = null;
   let isRunningCopiloto: boolean = false;
@@ -264,7 +261,7 @@
           if (!t.isCompleted) {
             return isTodayOrOverdue(Number(t.endTask));
           } else {
-            return isToday(t.completedAt) || isToday(Number(t.endTask));
+            return isTodoCompletedToday(t);
           }
         }
         if (selectedFilter === 'COPILOTO') {
@@ -296,10 +293,21 @@
         return Number(a.endTask) - Number(b.endTask);
       });
 
-  // Lista de completadas abajo (ordenadas por fecha de finalización descendente)
-  $: completedTodosList = baseFilteredTodos
+  // Lista de completadas abajo (por defecto solo las completadas HOY por fecha real de cierre, con toggle a historial)
+  $: completedTodayList = baseFilteredTodos
+      .filter(t => t.isCompleted && isTodoCompletedToday(t))
+      .sort((a, b) => (getTodoCompletedMs(b) || 0) - (getTodoCompletedMs(a) || 0));
+
+  $: completedAllFilteredList = baseFilteredTodos
       .filter(t => t.isCompleted)
-      .sort((a, b) => (Number(b.completedAt || b.endTask)) - (Number(a.completedAt || a.endTask)));
+      .sort((a, b) => (getTodoCompletedMs(b) || Number(b.endTask) || 0) - (getTodoCompletedMs(a) || Number(a.endTask) || 0));
+
+  $: completedTodosList =
+      selectedFilter === 'MY_DAY' || completedScope === 'TODAY'
+          ? completedTodayList
+          : completedAllFilteredList;
+
+  $: agendaCompletedStats = computeCompletedTasksStats(todos);
 
   // Compatibilidad
   $: sortedTodos = [...pendingTodosList, ...completedTodosList];
@@ -1057,6 +1065,12 @@
         <div class="title-with-count">
           <h1 class="main-title">Agenda</h1>
           <span class="todos-count-pill">{pendingTodosCount} {pendingTodosCount === 1 ? 'tarea pendiente' : 'tareas pendientes'}</span>
+          <span
+            class="completed-today-pill"
+            title={`Completadas · Hoy: ${agendaCompletedStats.today} | Semana: ${agendaCompletedStats.thisWeek} | Mes: ${agendaCompletedStats.thisMonth}`}
+          >
+            ✓ {agendaCompletedStats.today} hoy
+          </span>
         </div>
         <p class="main-subtitle">Organiza tus citas de captación, visitas a propiedades y recordatorios de seguimiento.</p>
       </div>
@@ -1713,7 +1727,7 @@
         {/if}
 
         <!-- SECCIÓN DE COMPLETADAS (ABAJO - ACORDEÓN COLAPSABLE) -->
-        {#if completedTodosList.length > 0}
+        {#if (selectedFilter === 'MY_DAY' ? completedTodosList.length > 0 : completedAllFilteredList.length > 0)}
           <div class="completed-accordion-container">
             <button
               type="button"
@@ -1724,7 +1738,7 @@
               <div class="accordion-left">
                 <i class={showCompletedAccordion ? "fa-solid fa-chevron-down" : "fa-solid fa-chevron-right"}></i>
                 <span class="accordion-title">
-                  {selectedFilter === 'MY_DAY' ? 'Completadas Hoy' : 'Tareas Completadas'}
+                  {selectedFilter === 'MY_DAY' || completedScope === 'TODAY' ? 'Completadas Hoy' : 'Historial Completadas'}
                 </span>
                 <span class="completed-pill-count">{completedTodosList.length}</span>
               </div>
@@ -1734,6 +1748,27 @@
             </button>
 
             {#if showCompletedAccordion}
+              {#if selectedFilter !== 'MY_DAY' && completedAllFilteredList.length > completedTodayList.length}
+                <div class="completed-scope-bar">
+                  <button
+                    type="button"
+                    class="scope-toggle-btn"
+                    class:active={completedScope === 'TODAY'}
+                    on:click={() => completedScope = 'TODAY'}
+                  >
+                    Hoy ({completedTodayList.length})
+                  </button>
+                  <button
+                    type="button"
+                    class="scope-toggle-btn"
+                    class:active={completedScope === 'ALL'}
+                    on:click={() => completedScope = 'ALL'}
+                  >
+                    Historial ({completedAllFilteredList.length})
+                  </button>
+                </div>
+              {/if}
+              {#if completedTodosList.length > 0}
               <div class="table-card glass completed-table-card">
                 <div class="table-responsive">
                   <table class="agenda-table completed-agenda-table">
@@ -1846,6 +1881,7 @@
                   </table>
                 </div>
               </div>
+              {/if}
             {/if}
           </div>
         {/if}
@@ -1936,6 +1972,21 @@
   :global([data-theme="dark"]) .todos-count-pill {
     color: #c7d2fe;
     background: rgba(99, 102, 241, 0.2);
+  }
+
+  .completed-today-pill {
+    background: rgba(16, 185, 129, 0.12);
+    color: #059669;
+    border: 1px solid rgba(16, 185, 129, 0.28);
+    padding: 0.2rem 0.65rem;
+    border-radius: 99px;
+    font-size: 0.75rem;
+    font-weight: 700;
+  }
+
+  :global([data-theme="dark"]) .completed-today-pill {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
   }
 
   .main-subtitle {
@@ -3820,5 +3871,39 @@
 
   .completed-agenda-table tbody tr.is-completed:hover {
     opacity: 1;
+  }
+
+  .completed-scope-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .scope-toggle-btn {
+    padding: 0.3rem 0.75rem;
+    border-radius: 99px;
+    border: 1px solid var(--border, #e2e8f0);
+    background: var(--surface-card, #ffffff);
+    color: var(--text-muted, #64748b);
+    font-size: 0.76rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .scope-toggle-btn.active {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(16, 185, 129, 0.4);
+    color: #059669;
+  }
+
+  :global([data-theme="dark"]) .scope-toggle-btn {
+    background: #181c24;
+    border-color: rgba(255, 255, 255, 0.14);
+    color: #94a3b8;
+  }
+
+  :global([data-theme="dark"]) .scope-toggle-btn.active {
+    background: rgba(16, 185, 129, 0.22);
+    color: #34d399;
   }
 </style>

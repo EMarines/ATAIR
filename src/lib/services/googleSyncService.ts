@@ -1,5 +1,6 @@
 import { db } from '$lib/firebase';
 import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
+import { parseTodoTimestampMs } from '$lib/functions/todoMetrics';
 
 /**
  * Parsea cadenas ISO o de fecha a timestamp numérico y formato HH:MM en zona horaria America/Chihuahua (UTC-6)
@@ -280,6 +281,7 @@ export async function processInboundGoogleSync(payload: any) {
 						endTask: parsed.timestamp,
 						timeString: parsed.timeString || '',
 						isCompleted,
+						completedAt: isCompleted ? (prev.completedAt ?? Date.now()) : null,
 						updatedAt: Date.now()
 					};
 					await addBatchOp((b) => b.update(doc(db!, 'todos', existing.id), updateData));
@@ -292,6 +294,7 @@ export async function processInboundGoogleSync(payload: any) {
 					endTask: parsed.timestamp,
 					timeString: parsed.timeString || '',
 					isCompleted,
+					completedAt: isCompleted ? Date.now() : null,
 					createdAt: ev.createdAt ? Number(ev.createdAt) : Date.now(),
 					googleEventId,
 					type: 'Google Calendar',
@@ -391,6 +394,9 @@ export async function processInboundGoogleSync(payload: any) {
 						task: title,
 						notes,
 						isCompleted,
+						completedAt: isCompleted
+							? (parseTodoTimestampMs(t.completed) ?? prev.completedAt ?? Date.now())
+							: null,
 						updatedAt: Date.now()
 					};
 					if (rawDue) {
