@@ -130,6 +130,13 @@ export interface PropertyEB {
   property_images?: Array<{ url: string }>;
 }
 
+export type PropertyPauseReason =
+  | 'En trámite de venta'
+  | 'Apartada'
+  | 'Pausa del propietario'
+  | 'Otro'
+  | string;
+
 export interface Property {    
   id?: string,
   docId?: string,
@@ -150,6 +157,10 @@ export interface Property {
   parking_spaces?: number,
   price?: number,
   property_status?: string,
+  isPaused?: boolean,
+  pauseReason?: PropertyPauseReason,
+  pauseNote?: string,
+  pausedAt?: number | null,
   property_type?: string,
   public_id: string,
   public_url?: string,

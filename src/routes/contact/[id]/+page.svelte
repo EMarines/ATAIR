@@ -37,6 +37,7 @@
 		getProposalUrl,
 		ensureContactInProposalUrl,
 		getContactBadgeInfo,
+		isPausedProperty,
 		isS3Property,
 		wasPropertySentToContact
 	} from '$lib/functions';
@@ -457,8 +458,9 @@
 					' ' +
 					propety.location
 				).toLowerCase();
-				// No incluir propiedades que ya fueron enviadas
+				// No incluir propiedades pausadas ni las que ya fueron enviadas
 				return (
+					!isPausedProperty(propety) &&
 					contInfo.includes(searchTerm.toLowerCase()) &&
 					!sentPropertyIds.includes(propety.public_id)
 				);

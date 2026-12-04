@@ -3,6 +3,7 @@ import { addDoc, collection } from 'firebase/firestore';
 import { db } from '$lib/firebase_toggle';
 import type { Contact, Property, Binnacle } from '$lib/types';
 import { isStage4ForBroadcast, isStage4Base, isWithinMaxAgeYears } from '$lib/functions/contactBadge';
+import { isPausedProperty } from '$lib/functions/propertyMatching';
 import { notifications } from '$lib/stores/notificationStore';
 
 export interface BroadcastQueueItem {
@@ -70,6 +71,27 @@ async function processQueue(): Promise<void> {
 			currentContactName: fullName,
 			currentPropertyId: property.public_id || ''
 		}));
+
+		// Verificar si la propiedad fue pausada mientras esperaba en cola
+		if (isPausedProperty(property)) {
+			internalStore.update((s) => ({
+				...s,
+				processed: s.processed + 1,
+				failed: s.failed + 1,
+				queuedKeys: s.queuedKeys.filter((k) => k !== key),
+				failedItems: [
+					...s.failedItems,
+					{
+						contactId: contact.id || '',
+						contactName: fullName,
+						phone: contact.telephon || '',
+						propertyId: property.public_id || '',
+						error: 'Omitido: la propiedad está en pausa/cuarentena.'
+					}
+				]
+			}));
+			continue;
+		}
 
 		// Doble verificación de seguridad: SOLO Etapa 4 (E4) y alta <= 2 años
 		if (!isStage4ForBroadcast(contact)) {
@@ -183,6 +205,14 @@ async function processQueue(): Promise<void> {
 
 export function enqueuePropertyBroadcast(property: Property, contacts: Contact[]): number {
 	if (!property || !property.public_id || !Array.isArray(contacts) || contacts.length === 0) {
+		return 0;
+	}
+
+	if (isPausedProperty(property)) {
+		notifications.warning(
+			'Esta propiedad está en pausa/cuarentena. Reactívala antes de difundirla.',
+			6000
+		);
 		return 0;
 	}
 

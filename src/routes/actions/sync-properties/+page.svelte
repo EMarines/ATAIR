@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { EasyBrokerService } from '$lib/services/easybroker';
+	import { isPausedProperty } from '$lib/functions/propertyMatching';
 	import { propertiesStore } from '$lib/stores/dataStore';
 	import type { Property } from '$lib/types';
 	import { Button } from '$components';
@@ -50,9 +51,25 @@
 		error = null;
 		try {
 			// Preparar propiedades nuevas y modificadas para subir
-			const propertiesToUpload = await easyBroker.preparePropertiesToUpload({
+			const rawPropertiesToUpload = await easyBroker.preparePropertiesToUpload({
 				new: changes?.new.map((p) => p.public_id) || [],
 				modified: changes?.modified.map((p) => p.public_id) || []
+			});
+
+			// Preservar estado de pausa/cuarentena si la propiedad ya estaba pausada en Firestore
+			const propertiesToUpload = rawPropertiesToUpload.map((newProp) => {
+				const existing = $propertiesStore.find((p) => p.public_id === newProp.public_id);
+				if (existing && isPausedProperty(existing)) {
+					return {
+						...newProp,
+						isPaused: true,
+						property_status: 'pausada',
+						pauseReason: existing.pauseReason || '',
+						pauseNote: existing.pauseNote || '',
+						pausedAt: existing.pausedAt ?? null
+					};
+				}
+				return newProp;
 			});
 
 			// Obtener los IDs de propiedades a eliminar

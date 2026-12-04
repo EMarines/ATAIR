@@ -1,5 +1,6 @@
 import type { Property, PropertyEB } from '$lib/types';
 import { getProposalUrl } from '$lib/functions/urlUtils';
+import { isPausedProperty } from '$lib/functions/propertyMatching';
 import { writeBatch, doc } from 'firebase/firestore';
 import { db } from '$lib/firebase_toggle';
 
@@ -146,7 +147,9 @@ export class EasyBrokerService {
                 // Detectar cambios en fecha, precio o estatus
                 const priceChanged = Number(ebProp.price || 0) !== Number(fbProp.price || 0);
                 const titleChanged = ebProp.title !== fbProp.title;
-                const statusChanged = ebProp.property_status !== fbProp.property_status;
+                const statusChanged = isPausedProperty(fbProp)
+                    ? false
+                    : ebProp.property_status !== fbProp.property_status;
                 
                 if (ebDate !== fbDate || priceChanged || titleChanged || statusChanged) {
                     changes.modified.push(ebProp);
@@ -175,10 +178,10 @@ export class EasyBrokerService {
             // Procesar las propiedades a crear/actualizar
             const batch = writeBatch(db);
             
-            // Crear o actualizar propiedades
+            // Crear o actualizar propiedades (merge: true preserva campos locales como isPaused/cuarentena)
             for (const property of propertiesToUpload) {
                 const propertyRef = doc(db, "properties", property.public_id);
-                batch.set(propertyRef, property);
+                batch.set(propertyRef, property, { merge: true });
             }
             
             // Eliminar propiedades

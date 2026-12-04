@@ -6,13 +6,18 @@
 	import { goto } from '$app/navigation';
 	// import { filtContPropInte } from '$lib/functions/filProperties';
 	import { findContactsForProperty } from '$lib/functions/filContacts';
-	import { getSentContactIdsForProperty, isS3Property } from '$lib/functions/propertyMatching';
+	import {
+		getSentContactIdsForProperty,
+		isPausedProperty,
+		isS3Property,
+		PROPERTY_PAUSE_REASONS
+	} from '$lib/functions/propertyMatching';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
-	import { contactsStore, binnaclesStore, systStatus } from '$lib/stores/dataStore';
+	import { contactsStore, binnaclesStore, propertiesStore, systStatus } from '$lib/stores/dataStore';
 	import { whatsappBroadcastStore } from '$lib/stores/whatsappBroadcastStore';
 	import { notifications } from '$lib/stores/notificationStore';
-	import { deleteDoc, doc, addDoc, collection } from 'firebase/firestore';
+	import { deleteDoc, updateDoc, doc, addDoc, collection } from 'firebase/firestore';
 	import { db } from '$lib/firebase_toggle';
 	import { diaTarde } from '$lib/functions/dateFunctions';
 	import { capitalize } from '$lib/functions/capitalize';
@@ -67,9 +72,16 @@
 	let marketplaceDownloading = false;
 	let selectedPhotoUrls = new Set<string>();
 
+	// Modal de Pausa / Cuarentena de propiedad (#614)
+	let showPauseModal = false;
+	let selectedPauseReason: string = PROPERTY_PAUSE_REASONS[0];
+	let pauseNoteInput = '';
+	let isUpdatingPause = false;
+
 	$: contacts = $contactsStore as Contact[];
 	$: currProperty = property as Property;
 	$: binnacles = $binnaclesStore as Binnacle[];
+	$: isPaused = isPausedProperty(property);
 	$: marketplaceEligibility = checkMarketplaceEligibility(property);
 	$: marketplacePhotos = extractCleanPropertyPhotos(property);
 	$: marketplacePkg = buildMarketplacePackage(property);
@@ -199,6 +211,10 @@
 
 	// Decide entre envío Manual (1 a 1 vía wa.me) o Automático por WhatsApp Cloud API en 2° plano (SOLO Etapa 4)
 	async function sendProperty() {
+		if (isPaused) {
+			notifications.warning('Esta propiedad está en pausa/cuarentena. Reactívala antes de enviarla.', 5000);
+			return;
+		}
 		if (contCheck.length === 0) {
 			notifications.warning('Selecciona al menos un contacto de Etapa 4 para enviar.', 4000);
 			return;
@@ -318,6 +334,10 @@
 	};
 
 	function handleWhatsAppClick() {
+		if (isPaused) {
+			notifications.warning('Propiedad en pausa/cuarentena. Reactívala antes de enviarla o compartirla.', 5000);
+			return;
+		}
 		if (contToSend && contToSend.telephon) {
 			sendWA(contToSend);
 		} else {
@@ -389,11 +409,144 @@
 	}
 
 	const findCustomers = () => {
+		if (isPaused) {
+			notifications.warning('Esta propiedad está en pausa/cuarentena. Reactívala para difundirla a contactos.', 5000);
+			return;
+		}
 		listToRender();
 		show__contacts = !show__contacts;
 		$systStatus = 'sendPropToContacts';
 		// console.log("$propertyStore, $contactsStore", $systStatus);
 	};
+
+	function getTargetPropertyDocId(): string {
+		return String(property?.docId || property?.id || property?.public_id || '').trim();
+	}
+
+	function syncPausedStateInStore(targetId: string, patch: Partial<Property>) {
+		const normalizedTarget = targetId.toUpperCase();
+		propertiesStore.update((list) =>
+			list.map((item) => {
+				const candidates = [item.docId, item.id, item.public_id]
+					.filter(Boolean)
+					.map((v) => String(v).trim().toUpperCase());
+				if (candidates.includes(normalizedTarget)) {
+					return { ...item, ...patch };
+				}
+				return item;
+			})
+		);
+	}
+
+	function openPauseModal() {
+		selectedPauseReason = property?.pauseReason && PROPERTY_PAUSE_REASONS.includes(property.pauseReason as any)
+			? property.pauseReason
+			: PROPERTY_PAUSE_REASONS[0];
+		pauseNoteInput = property?.pauseNote || '';
+		showPauseModal = true;
+	}
+
+	function closePauseModal() {
+		if (isUpdatingPause) return;
+		showPauseModal = false;
+	}
+
+	async function confirmPauseProperty() {
+		if (isUpdatingPause) return;
+		const targetDocId = getTargetPropertyDocId();
+		if (!targetDocId) {
+			notifications.error('No se encontró el ID del documento de la propiedad.', 5000);
+			return;
+		}
+
+		isUpdatingPause = true;
+		const note = pauseNoteInput.trim();
+		const nowMs = Date.now();
+		const payload = {
+			isPaused: true,
+			property_status: 'pausada',
+			pauseReason: selectedPauseReason,
+			pauseNote: note,
+			pausedAt: nowMs,
+			updated_at: new Date(nowMs).toISOString()
+		};
+
+		try {
+			await updateDoc(doc(db, 'properties', targetDocId), payload);
+			property = { ...property, ...payload };
+			syncPausedStateInStore(targetDocId, payload);
+			show__contacts = false;
+			showPauseModal = false;
+
+			try {
+				await addDoc(collection(db, 'binnacles'), {
+					date: nowMs,
+					comment: (property.public_id || targetDocId).trim(),
+					to: `${selectedPauseReason}${note ? ` — ${note}` : ''}`,
+					action: 'Propiedad pausada: '
+				});
+			} catch (binnErr) {
+				console.warn('No se pudo registrar bitácora de pausa:', binnErr);
+			}
+
+			notifications.warning(
+				`⏸ Propiedad puesta en pausa (${selectedPauseReason}). Excluida de Copiloto IA, difusiones y MatchHomeSite.`,
+				6000
+			);
+		} catch (err: any) {
+			console.error('Error al pausar propiedad:', err);
+			notifications.error(`No se pudo pausar la propiedad: ${err?.message || 'Error en Firestore'}`, 6000);
+		} finally {
+			isUpdatingPause = false;
+		}
+	}
+
+	async function reactivateProperty() {
+		if (isUpdatingPause) return;
+		const targetDocId = getTargetPropertyDocId();
+		if (!targetDocId) {
+			notifications.error('No se encontró el ID del documento de la propiedad.', 5000);
+			return;
+		}
+
+		isUpdatingPause = true;
+		const nowMs = Date.now();
+		const payload = {
+			isPaused: false,
+			property_status: 'available',
+			pauseReason: '',
+			pauseNote: '',
+			pausedAt: null,
+			updated_at: new Date(nowMs).toISOString()
+		};
+
+		try {
+			await updateDoc(doc(db, 'properties', targetDocId), payload);
+			property = { ...property, ...payload };
+			syncPausedStateInStore(targetDocId, payload);
+
+			try {
+				await addDoc(collection(db, 'binnacles'), {
+					date: nowMs,
+					comment: (property.public_id || targetDocId).trim(),
+					to: 'Reactivada en catálogo',
+					action: 'Propiedad reactivada: '
+				});
+			} catch (binnErr) {
+				console.warn('No se pudo registrar bitácora de reactivación:', binnErr);
+			}
+
+			notifications.success(
+				'✅ Propiedad reactivada y visible de nuevo en catálogo, Copiloto IA y MatchHomeSite.',
+				5500
+			);
+		} catch (err: any) {
+			console.error('Error al reactivar propiedad:', err);
+			notifications.error(`No se pudo reactivar la propiedad: ${err?.message || 'Error en Firestore'}`, 6000);
+		} finally {
+			isUpdatingPause = false;
+		}
+	}
 
 	const actCancel = () => {
 		property = {} as Property;
@@ -490,6 +643,10 @@
 	}
 
 	function openSocialSharePopup() {
+		if (isPaused) {
+			notifications.warning('Propiedad en pausa/cuarentena. Reactívala antes de compartirla en redes.', 5000);
+			return;
+		}
 		socialShareText = buildDefaultSocialCopy(property);
 		socialCopySuccess = false;
 		socialToastMsg = '';
@@ -681,10 +838,47 @@
 	<div class="mainContainer">
 		<h2>Propiedad Seleccionada</h2>
 
+		{#if isPaused}
+			<div class="pause-quarantine-banner" role="alert">
+				<div class="pause-banner-left">
+					<span class="pause-banner-icon">⏸</span>
+					<div class="pause-banner-info">
+						<div class="pause-banner-title">
+							PROPIEDAD EN PAUSA / CUARENTENA
+							{#if property.pauseReason}
+								<span class="pause-reason-pill">{property.pauseReason}</span>
+							{/if}
+						</div>
+						{#if property.pauseNote}
+							<p class="pause-banner-note"><strong>Nota:</strong> {property.pauseNote}</p>
+						{/if}
+						<p class="pause-banner-meta">
+							{#if property.pausedAt}
+								Pausada el {formatDate(Number(property.pausedAt))} ·
+							{/if}
+							Excluida de Copiloto IA, recomendaciones, difusiones y catálogo público de MatchHomeSite.
+						</p>
+					</div>
+				</div>
+				<button
+					type="button"
+					class="btn-reactivate-banner"
+					disabled={isUpdatingPause}
+					on:click={reactivateProperty}
+				>
+					<i class={isUpdatingPause ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-play'}></i>
+					<span>{isUpdatingPause ? 'Reactivando...' : 'Reactivar propiedad'}</span>
+				</button>
+			</div>
+		{/if}
+
 		<!-- Muestra la propieda seleccionada -->
-		<div class="prop__ima__info">
+		<div class="prop__ima__info" class:is-paused-card={isPaused}>
 			<div class="prop__image">
 				<p class="prop__clave">{property.public_id}</p>
+				{#if isPaused}
+					<span class="detail-paused-badge">⏸ EN PAUSA</span>
+				{/if}
 				<img
 					src={property.title_image_thumb || '/placeholder-property.png'}
 					alt={formatPropertyTitle(property)}
@@ -839,6 +1033,27 @@
 			>
 				Buscar Contactos
 			</Button>
+			{#if isPaused}
+				<button
+					type="button"
+					class="btn-quarantine-toggle reactivate"
+					disabled={isUpdatingPause}
+					on:click={reactivateProperty}
+				>
+					<i class={isUpdatingPause ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-play'}></i>
+					<span>{isUpdatingPause ? 'Reactivando...' : 'Reactivar propiedad'}</span>
+				</button>
+			{:else}
+				<button
+					type="button"
+					class="btn-quarantine-toggle pause"
+					disabled={isUpdatingPause}
+					on:click={openPauseModal}
+				>
+					<i class="fa-solid fa-pause"></i>
+					<span>Pausar propiedad</span>
+				</button>
+			{/if}
 			<Button element="button" variant="solid" icon="fa-solid fa-arrow-left" on:click={actCancel}>
 				Regresar
 			</Button>
@@ -1486,6 +1701,97 @@
 			<div class="popup-actions">
 				<button class="btn-cancel" on:click={closeMarketplacePopup}>
 					Cerrar
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+<!-- MODAL PARA PAUSAR / ENVIAR A CUARENTENA LA PROPIEDAD (#614) -->
+{#if showPauseModal}
+	<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+	<!-- svelte-ignore a11y-click-events-have-key-events -->
+	<div
+		class="popup-backdrop"
+		on:click={closePauseModal}
+		on:keydown={(e) => e.key === 'Escape' && closePauseModal()}
+		role="dialog"
+		aria-modal="true"
+		tabindex="-1"
+	>
+		<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+		<div
+			class="popup-card pause-popup-card"
+			on:click|stopPropagation={() => {}}
+			on:keydown|stopPropagation={() => {}}
+			role="document"
+		>
+			<div class="popup-header">
+				<div class="popup-title-group">
+					<i class="fa-solid fa-pause popup-pause-icon"></i>
+					<h3>Pausar Propiedad (Cuarentena)</h3>
+				</div>
+				<button class="popup-close-btn" on:click={closePauseModal} aria-label="Cerrar">
+					<i class="fa-solid fa-xmark"></i>
+				</button>
+			</div>
+
+			<div class="popup-prop-badge">
+				<span class="popup-prop-id">{property.public_id}</span>
+				<span class="popup-prop-name">{formatPropertyTitle(property)}</span>
+			</div>
+
+			<div class="popup-body">
+				<div class="pause-impact-info">
+					<i class="fa-solid fa-shield-halved"></i>
+					<span>
+						Al pausarla, la propiedad <strong>no se elimina</strong> ni pierde su historial, pero queda excluida de
+						<strong>Copiloto IA, recomendaciones, difusiones, Marketplace y del catálogo público de MatchHomeSite</strong>
+						hasta que la reactives.
+					</span>
+				</div>
+
+				<div class="popup-field">
+					<span class="link-label">Motivo de pausa *</span>
+					<div class="pause-reasons-grid">
+						{#each PROPERTY_PAUSE_REASONS as reason}
+							<label class="pause-reason-option" class:selected={selectedPauseReason === reason}>
+								<input
+									type="radio"
+									name="pause-reason"
+									value={reason}
+									bind:group={selectedPauseReason}
+								/>
+								<span>{reason}</span>
+							</label>
+						{/each}
+					</div>
+				</div>
+
+				<div class="popup-field">
+					<label for="pause-note-input">Nota opcional</label>
+					<textarea
+						id="pause-note-input"
+						class="social-textarea"
+						rows="3"
+						placeholder="Ej. Comprador en trámite de crédito bancario, firma estimada 15 de diciembre..."
+						bind:value={pauseNoteInput}
+					></textarea>
+				</div>
+			</div>
+
+			<div class="popup-actions">
+				<button type="button" class="btn-cancel" disabled={isUpdatingPause} on:click={closePauseModal}>
+					Cancelar
+				</button>
+				<button
+					type="button"
+					class="btn-confirm-pause"
+					disabled={isUpdatingPause}
+					on:click={confirmPauseProperty}
+				>
+					<i class={isUpdatingPause ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-pause'}></i>
+					<span>{isUpdatingPause ? 'Pausando...' : 'Confirmar pausa'}</span>
 				</button>
 			</div>
 		</div>
@@ -2822,5 +3128,239 @@
 			top: 15px;
 			left: 15px;
 		}
+	}
+
+	/* === ESTILOS DE PAUSA / CUARENTENA (#614) === */
+	.pause-quarantine-banner {
+		width: 100%;
+		max-width: 980px;
+		margin: 0.5rem auto 1rem auto;
+		padding: 0.9rem 1.15rem;
+		border-radius: 10px;
+		background: linear-gradient(135deg, rgba(180, 83, 9, 0.25), rgba(217, 119, 6, 0.16));
+		border: 1.5px solid rgba(245, 158, 11, 0.7);
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+		box-sizing: border-box;
+	}
+
+	.pause-banner-left {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.85rem;
+		flex: 1 1 320px;
+	}
+
+	.pause-banner-icon {
+		font-size: 1.5rem;
+		line-height: 1;
+		background: rgba(217, 119, 6, 0.95);
+		color: #fffbeb;
+		padding: 0.45rem 0.6rem;
+		border-radius: 8px;
+		flex-shrink: 0;
+	}
+
+	.pause-banner-info {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+	}
+
+	.pause-banner-title {
+		font-weight: 700;
+		font-size: 0.95rem;
+		color: #fef3c7;
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.pause-reason-pill {
+		background: rgba(245, 158, 11, 0.25);
+		border: 1px solid rgba(252, 211, 77, 0.6);
+		color: #fde68a;
+		padding: 0.15rem 0.55rem;
+		border-radius: 999px;
+		font-size: 0.78rem;
+		font-weight: 600;
+	}
+
+	.pause-banner-note {
+		margin: 0;
+		font-size: 0.85rem;
+		color: #fffbeb;
+	}
+
+	.pause-banner-meta {
+		margin: 0;
+		font-size: 0.78rem;
+		color: #fcd34d;
+	}
+
+	.btn-reactivate-banner {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.55rem 1rem;
+		border-radius: 8px;
+		border: 1px solid #34d399;
+		background: linear-gradient(135deg, #059669, #10b981);
+		color: #ffffff;
+		font-weight: 600;
+		font-size: 0.88rem;
+		cursor: pointer;
+		transition: all 0.2s ease;
+	}
+
+	.btn-reactivate-banner:hover:not(:disabled) {
+		transform: translateY(-1px);
+		box-shadow: 0 4px 12px rgba(16, 185, 129, 0.35);
+	}
+
+	.prop__ima__info.is-paused-card {
+		border: 1px solid rgba(245, 158, 11, 0.45);
+		border-radius: 10px;
+	}
+
+	.detail-paused-badge {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		background: rgba(217, 119, 6, 0.95);
+		color: #fffbeb;
+		border: 1px solid rgba(253, 230, 138, 0.75);
+		padding: 0.28rem 0.7rem;
+		border-radius: 999px;
+		font-size: 0.78rem;
+		font-weight: 700;
+		letter-spacing: 0.03em;
+		z-index: 6;
+		box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+	}
+
+	.btn-quarantine-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.55rem 1rem;
+		border-radius: 6px;
+		font-weight: 600;
+		font-size: 0.9rem;
+		cursor: pointer;
+		transition: all 0.2s ease;
+		border: 1px solid transparent;
+		color: #ffffff;
+	}
+
+	.btn-quarantine-toggle.pause {
+		background: linear-gradient(135deg, #b45309, #d97706);
+		border-color: rgba(251, 191, 36, 0.55);
+	}
+
+	.btn-quarantine-toggle.pause:hover:not(:disabled) {
+		background: linear-gradient(135deg, #d97706, #f59e0b);
+		transform: translateY(-1px);
+	}
+
+	.btn-quarantine-toggle.reactivate {
+		background: linear-gradient(135deg, #047857, #10b981);
+		border-color: rgba(52, 211, 153, 0.6);
+	}
+
+	.btn-quarantine-toggle.reactivate:hover:not(:disabled) {
+		background: linear-gradient(135deg, #059669, #34d399);
+		transform: translateY(-1px);
+	}
+
+	.pause-popup-card {
+		max-width: 520px;
+	}
+
+	.popup-pause-icon {
+		font-size: 1.35rem;
+		color: #f59e0b;
+	}
+
+	.pause-impact-info {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.6rem;
+		padding: 0.65rem 0.85rem;
+		border-radius: 8px;
+		background: rgba(245, 158, 11, 0.14);
+		border: 1px solid rgba(245, 158, 11, 0.35);
+		font-size: 0.82rem;
+		line-height: 1.4;
+		color: #fef3c7;
+	}
+
+	.pause-impact-info i {
+		color: #f59e0b;
+		margin-top: 0.15rem;
+	}
+
+	.pause-reasons-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+		gap: 0.5rem;
+	}
+
+	.pause-reason-option {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.55rem 0.75rem;
+		border-radius: 8px;
+		background: rgb(30, 30, 30);
+		border: 1px solid rgba(255, 255, 255, 0.15);
+		color: #e5e7eb;
+		font-size: 0.85rem;
+		cursor: pointer;
+		transition: all 0.15s ease;
+	}
+
+	.pause-reason-option:hover {
+		border-color: rgba(245, 158, 11, 0.55);
+	}
+
+	.pause-reason-option.selected {
+		background: rgba(217, 119, 6, 0.22);
+		border-color: #f59e0b;
+		color: #fef3c7;
+		font-weight: 600;
+	}
+
+	.pause-reason-option input[type='radio'] {
+		accent-color: #f59e0b;
+		cursor: pointer;
+	}
+
+	.btn-confirm-pause {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		padding: 0.55rem 1.15rem;
+		border-radius: 8px;
+		border: 1px solid #f59e0b;
+		background: linear-gradient(135deg, #b45309, #d97706);
+		color: #fffbeb;
+		font-weight: 600;
+		font-size: 0.9rem;
+		cursor: pointer;
+		transition: all 0.2s ease;
+	}
+
+	.btn-confirm-pause:hover:not(:disabled) {
+		background: linear-gradient(135deg, #d97706, #f59e0b);
+	}
+
+	.btn-confirm-pause:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
 	}
 </style>

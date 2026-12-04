@@ -3,7 +3,7 @@
 	import { typeProperties, operTypes, contStage, range } from '$lib/parameters';
 	import type { Property } from '$lib/types';
 	import { propertiesStore } from '$lib/stores/dataStore';
-	import { convertOperation, ranPrice } from '$functions/index';
+	import { convertOperation, isPausedProperty, ranPrice } from '$functions/index';
 	import { goto } from '$app/navigation';
 	import { tick } from 'svelte';
 	import { db } from '$lib/firebase_toggle';
@@ -38,7 +38,7 @@
 
 	// Función para filtrar las propiedades basadas en reqFiltro
 	function findPropertiesForFilter() {
-		let filteredList = $propertiesStore;
+		let filteredList = $propertiesStore.filter((item) => !isPausedProperty(item));
 		console.log(reqFiltro);
 
 		if (reqFiltro.selecTP) {

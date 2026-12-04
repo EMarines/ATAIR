@@ -1,28 +1,39 @@
 <script lang="ts">
   import { contactsStore, propertiesStore } from '$lib/stores/dataStore';
   import { CardProperty, Search } from '$components';
+  import { isPausedProperty } from '$lib/functions/propertyMatching';
   import type { Property } from '$lib/types';
   import { goto } from '$app/navigation';
 
   let searchTerm = "";
-  let selectedSource: 'all' | 'easybroker' | 'direct' | 'synergy' | 'external' = 'all';
+  let selectedSource: 'all' | 'easybroker' | 'direct' | 'synergy' | 'external' | 'paused' = 'all';
 
-  // Filtrado reactivo por origen y término de búsqueda
+  // Filtrado reactivo por origen, cuarentena y término de búsqueda
   $: filteredProperties = [...$propertiesStore]
     .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
     .filter((prop) => {
-      // 1. Filtro por origen
-      if (selectedSource === 'easybroker' && prop.source !== 'easybroker' && !prop.public_id?.startsWith('EB-')) {
-        return false;
-      }
-      if (selectedSource === 'direct' && prop.source !== 'direct') {
-        return false;
-      }
-      if (selectedSource === 'synergy' && prop.source !== 'synergy') {
-        return false;
-      }
-      if (selectedSource === 'external' && prop.source !== 'external') {
-        return false;
+      const propPaused = isPausedProperty(prop);
+
+      // 1. Filtro por origen / pausa
+      if (selectedSource === 'paused') {
+        if (!propPaused) return false;
+      } else {
+        // Excluir propiedades en pausa de pestañas activas salvo búsqueda directa por texto
+        if (!searchTerm.trim() && propPaused) {
+          return false;
+        }
+        if (selectedSource === 'easybroker' && prop.source !== 'easybroker' && !prop.public_id?.startsWith('EB-')) {
+          return false;
+        }
+        if (selectedSource === 'direct' && prop.source !== 'direct') {
+          return false;
+        }
+        if (selectedSource === 'synergy' && prop.source !== 'synergy') {
+          return false;
+        }
+        if (selectedSource === 'external' && prop.source !== 'external') {
+          return false;
+        }
       }
 
       // 2. Filtro por término de búsqueda
@@ -46,12 +57,14 @@
       );
     });
 
-  // Contadores reactivos
-  $: totalCount = $propertiesStore.length;
-  $: ebCount = $propertiesStore.filter(p => p.source === 'easybroker' || p.public_id?.startsWith('EB-')).length;
-  $: directCount = $propertiesStore.filter(p => p.source === 'direct').length;
-  $: synergyCount = $propertiesStore.filter(p => p.source === 'synergy').length;
-  $: externalCount = $propertiesStore.filter(p => p.source === 'external').length;
+  // Contadores reactivos (activas vs en pausa)
+  $: activeProps = $propertiesStore.filter((p) => !isPausedProperty(p));
+  $: pausedCount = $propertiesStore.filter((p) => isPausedProperty(p)).length;
+  $: totalCount = activeProps.length;
+  $: ebCount = activeProps.filter(p => p.source === 'easybroker' || p.public_id?.startsWith('EB-')).length;
+  $: directCount = activeProps.filter(p => p.source === 'direct').length;
+  $: synergyCount = activeProps.filter(p => p.source === 'synergy').length;
+  $: externalCount = activeProps.filter(p => p.source === 'external').length;
 
   function seleProperty(prop: Property) {
     const idToUse = prop.public_id || prop.id || prop.clavePropiedad || prop.claveEB || prop.claveMH;
@@ -117,6 +130,13 @@
             Externas <span class="tab-badge">{externalCount}</span>
           </button>
         {/if}
+        <button
+          class="source-tab paused-tab"
+          class:active={selectedSource === 'paused'}
+          on:click={() => (selectedSource = 'paused')}
+        >
+          ⏸ En pausa <span class="tab-badge">{pausedCount}</span>
+        </button>
       </div>
 
       <div class="title__inter">
@@ -281,6 +301,23 @@
   border-color: #9333ea;
   color: #fff;
   font-weight: 500;
+}
+
+.source-tab.paused-tab {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #fcd34d;
+}
+
+.source-tab.paused-tab:hover {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fef3c7;
+}
+
+.source-tab.paused-tab.active {
+  background: #d97706;
+  border-color: #f59e0b;
+  color: #fffbeb;
+  font-weight: 600;
 }
 
 .tab-badge {

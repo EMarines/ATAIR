@@ -10,6 +10,7 @@ import {
 } from '$lib/functions/contactBadge';
 import { capitalize } from '$lib/functions/capitalize';
 import { formatZona } from '$lib/functions/tagConverters';
+import { isPausedProperty } from '$lib/functions/propertyMatching';
 
 /**
  * Normaliza un número telefónico para Meta WhatsApp Cloud API (formato E.164 sin '+').
@@ -87,6 +88,13 @@ export async function POST({ request }) {
 		// - Difusión de propiedades ('nuevo_inventario_match' / por defecto): SOLO Etapa 4 (E4) y alta <= 2 años
 		// - Plantilla de reactivación E3 ('reactivacion_permiso_matchhome'): Etapa 3 o 4
 		if (mode === 'broadcast') {
+			if (property && isPausedProperty(property)) {
+				return json(
+					{ success: false, error: 'Envío bloqueado: la propiedad está en pausa/cuarentena.' },
+					{ status: 403 }
+				);
+			}
+
 			const allowed =
 				template === 'reactivacion_permiso_matchhome'
 					? isStage3Or4ForBroadcast(contact)

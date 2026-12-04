@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { toComaSep } from '$lib/functions/format';
+	import { isPausedProperty } from '$lib/functions/propertyMatching';
 	import type { Property } from '$types';
 	import { onMount } from 'svelte';
 
@@ -15,6 +16,10 @@
 		imgError = false;
 	}
 	$: propertyCode = property?.clavePropiedad || property?.public_id || property?.id || '';
+	$: paused = isPausedProperty(property);
+	$: pauseTooltip = paused
+		? `En pausa${property?.pauseReason ? `: ${property.pauseReason}` : ''}${property?.pauseNote ? ` — ${property.pauseNote}` : ''}`
+		: '';
 
 	// Función para manejar errores de carga de imagen
 	function handleImageError() {
@@ -61,11 +66,14 @@
 	{#if selectable}
 		<input type="radio" class="property-selector" checked={isSelected} on:change={onSelect} />
 	{/if}
-	<div class="card__prop">
+	<div class="card__prop" class:is-paused={paused}>
 		<div class="img__cont">
 			<img src={imgSrc} alt="Imagen de propiedad" on:error={handleImageError} loading="lazy" />
 			{#if imgError}
 				<div class="img-error-overlay">Sin imagen</div>
+			{/if}
+			{#if paused}
+				<span class="card-badge-paused" title={pauseTooltip}>⏸ En pausa</span>
 			{/if}
 			{#if propertyCode}
 				<span class="card-badge-clave">{propertyCode}</span>
@@ -202,6 +210,30 @@
 		pointer-events: none;
 		display: inline-flex;
 		align-items: center;
+	}
+
+	.card__prop.is-paused {
+		border-color: rgba(245, 158, 11, 0.55);
+	}
+
+	.card__prop.is-paused .img__cont img {
+		opacity: 0.82;
+	}
+
+	.card-badge-paused {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		background: rgba(217, 119, 6, 0.94);
+		color: #fffbeb;
+		border: 1px solid rgba(253, 230, 138, 0.65);
+		padding: 2px 7px;
+		border-radius: 999px;
+		font-size: 0.7rem;
+		font-weight: 700;
+		z-index: 6;
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+		pointer-events: auto;
 	}
 
 	.img-error-overlay {

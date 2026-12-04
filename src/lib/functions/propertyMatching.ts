@@ -37,6 +37,9 @@ export interface ContactFilterCriteria {
 }
 
 const INACTIVE_PROPERTY_STATUSES = new Set([
+	'pausada',
+	'paused',
+	'cuarentena',
 	'sold',
 	'rented',
 	'suspended',
@@ -49,6 +52,13 @@ const INACTIVE_PROPERTY_STATUSES = new Set([
 	'suspendida',
 	'inactiva'
 ]);
+
+export const PROPERTY_PAUSE_REASONS = [
+	'En trámite de venta',
+	'Apartada',
+	'Pausa del propietario',
+	'Otro'
+] as const;
 
 const CODE_RANGE_BOUNDS: Record<string, { min: number; max: number }> = {
 	PRM: { min: 0, max: 1_000_000 },
@@ -327,8 +337,16 @@ export function getPropertyInventoryPriority(prop: Partial<Property> | any): num
 	return 1;
 }
 
+export function isPausedProperty(prop: Partial<Property> | any): boolean {
+	if (!prop) return false;
+	if (prop.isPaused === true) return true;
+	const status = normalizeMatchText(prop.property_status || prop.status);
+	return status === 'pausada' || status === 'paused' || status === 'cuarentena';
+}
+
 export function isAvailableProperty(prop: Partial<Property> | any): boolean {
 	if (!prop) return false;
+	if (isPausedProperty(prop)) return false;
 	const status = normalizeMatchText(prop.property_status || prop.status);
 	if (!status) return true;
 	return !INACTIVE_PROPERTY_STATUSES.has(status);

@@ -1,6 +1,10 @@
 import type { Property } from '$lib/types';
 import { toComaSep } from './format';
-import { getPropertyInventoryPriority, getPropertySynergyLevel } from './propertyMatching';
+import {
+	getPropertyInventoryPriority,
+	getPropertySynergyLevel,
+	isPausedProperty
+} from './propertyMatching';
 import { formatZona, tagToFeatures } from './tagConverters';
 
 export const MARKETPLACE_CREATE_PROPERTY_URL = 'https://www.facebook.com/marketplace/create/rental';
@@ -38,6 +42,15 @@ export function checkMarketplaceEligibility(prop: Partial<Property> | any): Mark
 			tier: 'OTHER',
 			label: 'Propiedad no disponible',
 			reason: 'No hay datos de propiedad cargados.'
+		};
+	}
+
+	if (isPausedProperty(prop)) {
+		return {
+			allowed: false,
+			tier: 'OTHER',
+			label: 'Propiedad en pausa / cuarentena',
+			reason: `Esta propiedad está en pausa${prop.pauseReason ? ` (${prop.pauseReason})` : ''}. Reactívala antes de publicarla en Marketplace.`
 		};
 	}
 

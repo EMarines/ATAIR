@@ -179,6 +179,22 @@ export function normalizeProperty(raw: any, docId?: string): Property {
 	);
 	let isOwn = raw.isOwn !== undefined ? Boolean(raw.isOwn) : (source === 'easybroker' || source === 'direct');
 
+	const rawStatusLower = String(raw.property_status || raw.status || '').toLowerCase().trim();
+	const isPaused =
+		raw.isPaused === true ||
+		rawStatusLower === 'pausada' ||
+		rawStatusLower === 'paused' ||
+		rawStatusLower === 'cuarentena';
+
+	let pausedAt: number | null = null;
+	if (typeof raw.pausedAt === 'number' && Number.isFinite(raw.pausedAt)) {
+		pausedAt = raw.pausedAt;
+	} else if (raw.pausedAt && typeof raw.pausedAt.toMillis === 'function') {
+		pausedAt = raw.pausedAt.toMillis();
+	} else if (raw.pausedAt && typeof raw.pausedAt.seconds === 'number') {
+		pausedAt = raw.pausedAt.seconds * 1000;
+	}
+
 	return {
 		...raw,
 		id: docId || raw.id || public_id,
@@ -206,7 +222,11 @@ export function normalizeProperty(raw: any, docId?: string): Property {
 		agent,
 		created_at,
 		updated_at,
-		property_status: raw.property_status || 'available',
+		property_status: isPaused ? 'pausada' : (raw.property_status || 'available'),
+		isPaused,
+		pauseReason: typeof raw.pauseReason === 'string' ? raw.pauseReason : '',
+		pauseNote: typeof raw.pauseNote === 'string' ? raw.pauseNote : '',
+		pausedAt,
 		public_url: public_id ? getProposalUrl(public_id) : (raw.public_url || ''),
 		tags: Array.isArray(raw.tags) ? raw.tags : [],
 		range: raw.range || '',
