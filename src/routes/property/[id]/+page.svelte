@@ -10,7 +10,11 @@
 		getSentContactIdsForProperty,
 		isPausedProperty,
 		isS3Property,
-		PROPERTY_PAUSE_REASONS
+		PROPERTY_PAUSE_REASONS,
+		PROPERTY_STATUS_OPTIONS,
+		buildStatusUpdatePayload,
+		getPropertyStatusMeta,
+		type PropertyStatusKey
 	} from '$lib/functions/propertyMatching';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
@@ -72,16 +76,22 @@
 	let marketplaceDownloading = false;
 	let selectedPhotoUrls = new Set<string>();
 
-	// Modal de Pausa / Cuarentena de propiedad (#614)
+	// Modal de Pausa / Cuarentena de propiedad (#614) + UX EasyBroker (#637)
 	let showPauseModal = false;
 	let selectedPauseReason: string = PROPERTY_PAUSE_REASONS[0];
 	let pauseNoteInput = '';
 	let isUpdatingPause = false;
+	let showStatusDropdown = false;
+	let statusNoteInput = '';
+	let showShareHubModal = false;
+	let shareHubTab: 'con_datos' | 'colegas' = 'con_datos';
+	let shareHubFeedback = '';
 
 	$: contacts = $contactsStore as Contact[];
 	$: currProperty = property as Property;
 	$: binnacles = $binnaclesStore as Binnacle[];
-	$: isPaused = isPausedProperty(property);
+	$: currentStatusMeta = getPropertyStatusMeta(property);
+	$: isPaused = !currentStatusMeta.isActive || isPausedProperty(property);
 	$: marketplaceEligibility = checkMarketplaceEligibility(property);
 	$: marketplacePhotos = extractCleanPropertyPhotos(property);
 	$: marketplacePkg = buildMarketplacePackage(property);
@@ -831,21 +841,307 @@
 		window.open(MARKETPLACE_CREATE_PROPERTY_URL, '_blank', 'noopener,noreferrer');
 		await logSocialShareBinnacle('Facebook Marketplace (Perfil Personal)');
 	}
+
+	// ===== UX ESTILO EASYBROKER: SELECTOR DE 6 ESTATUS + MENÚ ÚNICO COMPARTIR (#637) =====
+	function toggleStatusDropdown() {
+		if (!showStatusDropdown) {
+			statusNoteInput = property?.pauseNote || '';
+		}
+		showStatusDropdown = !showStatusDropdown;
+	}
+
+	async function selectPropertyStatus(statusKey: PropertyStatusKey) {
+		if (isUpdatingPause) return;
+		const targetDocId = getTargetPropertyDocId();
+		if (!targetDocId) {
+			notifications.error('No se encontró el ID del documento de la propiedad.', 5000);
+			return;
+		}
+
+		const nextMeta =
+			PROPERTY_STATUS_OPTIONS.find((opt) => opt.key === statusKey) || PROPERTY_STATUS_OPTIONS[1];
+		const nowMs = Date.now();
+		const noteToSave = statusKey === 'available' ? '' : statusNoteInput.trim();
+		const payload = buildStatusUpdatePayload(statusKey, noteToSave, nowMs);
+
+		isUpdatingPause = true;
+		try {
+			await updateDoc(doc(db, 'properties', targetDocId), payload);
+			property = { ...property, ...payload };
+			syncPausedStateInStore(targetDocId, payload);
+			if (!nextMeta.isActive) {
+				show__contacts = false;
+			}
+			showStatusDropdown = false;
+
+			try {
+				await addDoc(collection(db, 'binnacles'), {
+					date: nowMs,
+					comment: (property.public_id || targetDocId).trim(),
+					to: `${nextMeta.label}${noteToSave ? ` — ${noteToSave}` : ''}`,
+					action: 'Cambio de estatus propiedad: '
+				});
+			} catch (binnErr) {
+				console.warn('No se pudo registrar bitácora de estatus:', binnErr);
+			}
+
+			if (nextMeta.isActive) {
+				notifications.success(
+					'✅ Propiedad Publicada y visible de nuevo en catálogo, CIA y MatchHomeSite.',
+					5000
+				);
+			} else {
+				notifications.warning(
+					`Estatus actualizado a "${nextMeta.label}". Excluida de CIA, difusiones y MatchHomeSite.`,
+					5500
+				);
+			}
+		} catch (err: any) {
+			console.error('Error al cambiar estatus de propiedad:', err);
+			notifications.error(`No se pudo actualizar estatus: ${err?.message || 'Error en Firestore'}`, 6000);
+		} finally {
+			isUpdatingPause = false;
+		}
+	}
+
+	function openShareHubModal() {
+		if (isPaused) {
+			notifications.warning(
+				`Propiedad con estatus "${currentStatusMeta.label}". Cámbiala a Publicada antes de compartirla.`,
+				5000
+			);
+			return;
+		}
+		shareHubTab = 'con_datos';
+		shareHubFeedback = '';
+		showShareHubModal = true;
+	}
+
+	function closeShareHubModal() {
+		showShareHubModal = false;
+		shareHubFeedback = '';
+	}
+
+	function buildColleagueShareCopy(p: Property): string {
+		if (!p) return '';
+		const title = formatPropertyTitle(p);
+		const priceStr = p.price ? `$${toComaSep(Number(p.price))} MXN` : 'Precio a consultar';
+		const specs: string[] = [];
+		if (Number(p.bedrooms) > 0) specs.push(`${Number(p.bedrooms)} Recámaras`);
+		if (Number(p.bathrooms) > 0) specs.push(`${Number(p.bathrooms)} Baños`);
+		if (Number(p.half_bathrooms) > 0) specs.push(`${Number(p.half_bathrooms)} Medios baños`);
+		if (Number(p.parking_spaces) > 0) specs.push(`${Number(p.parking_spaces)} Estacionamientos`);
+		if (Number(p.construction_size) > 0) specs.push(`${Number(p.construction_size)} m² construcción`);
+		if (Number(p.lot_size) > 0) specs.push(`${Number(p.lot_size)} m² terreno`);
+
+		const zona = formatZona(p);
+		const amenidades = tagToFeatures(p.tags || []);
+		const rawDesc = (p.description || p.public_description || '')
+			.replace(/<[^>]*>?/gm, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+		const shortDesc = rawDesc.length > 260 ? `${rawDesc.substring(0, 257)}...` : rawDesc;
+
+		const lines: string[] = [
+			`🏡 ${title.toUpperCase()}`,
+			`💰 ${priceStr}${zona ? ` | 📍 Zona ${zona}` : ''}`
+		];
+		if (specs.length > 0) {
+			lines.push('', specs.join(' • '));
+		}
+		if (amenidades.length > 0) {
+			lines.push(`✨ Amenidades: ${amenidades.join(', ')}`);
+		}
+		if (shortDesc) {
+			lines.push('', shortDesc);
+		}
+		lines.push('', '🤝 Propiedad disponible para compartir comisión / sinergia con colegas.');
+		return lines.join('\n');
+	}
+
+	async function copyShareHubLink() {
+		const url =
+			shareHubTab === 'con_datos'
+				? property?.public_id
+					? getProposalUrl(property.public_id)
+					: getPublicSocialUrl(property)
+				: getPublicSocialUrl(property);
+		try {
+			await navigator.clipboard.writeText(url);
+			shareHubFeedback = `✅ Enlace copiado: ${url}`;
+		} catch (err) {
+			console.warn('No se pudo copiar enlace:', err);
+		}
+	}
+
+	async function copyShareHubText() {
+		const text =
+			shareHubTab === 'con_datos'
+				? buildDefaultSocialCopy(property)
+				: buildColleagueShareCopy(property);
+		try {
+			await navigator.clipboard.writeText(text);
+			shareHubFeedback =
+				shareHubTab === 'con_datos'
+					? '✅ Ficha copiada con tus datos de contacto.'
+					: '✅ Ficha neutra copiada para colegas (sin datos personales).';
+		} catch (err) {
+			console.warn('No se pudo copiar ficha:', err);
+		}
+	}
+
+	async function launchShareHubWhatsApp() {
+		if (shareHubTab === 'con_datos') {
+			closeShareHubModal();
+			handleWhatsAppClick();
+			return;
+		}
+		const colleagueText = buildColleagueShareCopy(property);
+		try {
+			await navigator.clipboard.writeText(colleagueText);
+		} catch {
+			// Ignorar si falla portapapeles
+		}
+		window.open(
+			`https://wa.me/?text=${encodeURIComponent(colleagueText)}`,
+			'_blank',
+			'noopener,noreferrer'
+		);
+		await logSocialShareBinnacle('WhatsApp Para Colegas (Sinergia)');
+		shareHubFeedback = '✅ Abriendo WhatsApp con ficha neutra para colegas.';
+	}
+
+	function launchShareHubSocial() {
+		closeShareHubModal();
+		openSocialSharePopup();
+	}
+
+	function launchShareHubMarketplace() {
+		closeShareHubModal();
+		openMarketplacePopup();
+	}
 </script>
+
+<svelte:window on:click={() => (showStatusDropdown = false)} />
 
 <!-- Title -->
 <div class="container">
 	<div class="mainContainer">
-		<h2>Propiedad Seleccionada</h2>
+		<div class="eb-page-top">
+			<h2>Propiedad Seleccionada</h2>
+
+			<!-- BARRA LIMPIA ESTILO EASYBROKER (#637) -->
+			<div class="eb-toolbar">
+				<div class="eb-toolbar-left">
+					<!-- Dropdown único de 6 Estatus -->
+					<div
+						class="eb-status-wrapper"
+						on:click|stopPropagation
+						on:keydown|stopPropagation
+						role="presentation"
+					>
+						<button
+							type="button"
+							class="eb-pill-btn eb-status-trigger"
+							disabled={isUpdatingPause}
+							on:click={toggleStatusDropdown}
+							aria-expanded={showStatusDropdown}
+						>
+							<span class="eb-status-dot" style="background: {currentStatusMeta.dotColor};"></span>
+							<span>{isUpdatingPause ? 'Guardando...' : currentStatusMeta.label}</span>
+							<i class="fa-solid fa-chevron-down eb-chevron"></i>
+						</button>
+
+						{#if showStatusDropdown}
+							<div class="eb-status-dropdown" role="menu" aria-label="Cambiar estatus">
+								<div class="eb-dropdown-title">Cambiar estatus</div>
+								<div class="eb-status-list">
+									{#each PROPERTY_STATUS_OPTIONS as opt (opt.key)}
+										{@const isSelected = currentStatusMeta.key === opt.key}
+										<button
+											type="button"
+											class="eb-status-item"
+											class:selected={isSelected}
+											disabled={isUpdatingPause}
+											on:click={() => selectPropertyStatus(opt.key)}
+											role="menuitemradio"
+											aria-checked={isSelected}
+										>
+											<span class="eb-status-item-left">
+												<span class="eb-status-dot" style="background: {opt.dotColor};"></span>
+												<span>{opt.label}</span>
+											</span>
+											<span class="eb-radio-ring" class:checked={isSelected}>
+												{#if isSelected}
+													<span class="eb-radio-core"></span>
+												{/if}
+											</span>
+										</button>
+									{/each}
+								</div>
+								<div class="eb-dropdown-note-box">
+									<input
+										type="text"
+										class="eb-dropdown-note-input"
+										placeholder="Nota breve opcional (ej. cliente, cita...)"
+										bind:value={statusNoteInput}
+										on:click|stopPropagation
+									/>
+								</div>
+							</div>
+						{/if}
+					</div>
+
+					<button
+						type="button"
+						class="eb-pill-btn"
+						on:click={() => editProp(property.public_id)}
+					>
+						<i class="fa-regular fa-pen-to-square"></i>
+						<span>Editar</span>
+					</button>
+
+					<button
+						type="button"
+						class="eb-pill-btn"
+						class:eb-pill-muted={isPaused}
+						on:click={findCustomers}
+						title={isPaused
+							? 'Propiedad no publicada: cámbiala a Publicada para difundir'
+							: 'Buscar contactos Etapa 4 compatibles'}
+					>
+						<i class="fa-solid fa-users-viewfinder"></i>
+						<span>Buscar Contactos</span>
+					</button>
+				</div>
+
+				<div class="eb-toolbar-right">
+					<button
+						type="button"
+						class="eb-pill-btn eb-pill-primary"
+						class:eb-pill-muted={isPaused}
+						on:click={openShareHubModal}
+					>
+						<i class="fa-solid fa-share-nodes"></i>
+						<span>Compartir</span>
+					</button>
+
+					<button type="button" class="eb-pill-btn" on:click={actCancel}>
+						<i class="fa-solid fa-arrow-left"></i>
+						<span>Regresar</span>
+					</button>
+				</div>
+			</div>
+		</div>
 
 		{#if isPaused}
 			<div class="pause-quarantine-banner" role="alert">
 				<div class="pause-banner-left">
-					<span class="pause-banner-icon">⏸</span>
+					<span class="pause-banner-icon" style="background: {currentStatusMeta.dotColor};">⏸</span>
 					<div class="pause-banner-info">
 						<div class="pause-banner-title">
-							PROPIEDAD EN PAUSA / CUARENTENA
-							{#if property.pauseReason}
+							ESTATUS: {currentStatusMeta.badgeText}
+							{#if property.pauseReason && property.pauseReason !== currentStatusMeta.label}
 								<span class="pause-reason-pill">{property.pauseReason}</span>
 							{/if}
 						</div>
@@ -854,7 +1150,7 @@
 						{/if}
 						<p class="pause-banner-meta">
 							{#if property.pausedAt}
-								Pausada el {formatDate(Number(property.pausedAt))} ·
+								Actualizada el {formatDate(Number(property.pausedAt))} ·
 							{/if}
 							Excluida de Copiloto IA, recomendaciones, difusiones y catálogo público de MatchHomeSite.
 						</p>
@@ -864,10 +1160,10 @@
 					type="button"
 					class="btn-reactivate-banner"
 					disabled={isUpdatingPause}
-					on:click={reactivateProperty}
+					on:click={() => selectPropertyStatus('available')}
 				>
 					<i class={isUpdatingPause ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-play'}></i>
-					<span>{isUpdatingPause ? 'Reactivando...' : 'Reactivar propiedad'}</span>
+					<span>{isUpdatingPause ? 'Publicando...' : 'Publicar de nuevo'}</span>
 				</button>
 			</div>
 		{/if}
@@ -877,7 +1173,9 @@
 			<div class="prop__image">
 				<p class="prop__clave">{property.public_id}</p>
 				{#if isPaused}
-					<span class="detail-paused-badge">⏸ EN PAUSA</span>
+					<span class="detail-paused-badge" style="background: {currentStatusMeta.dotColor};">
+						⏸ {currentStatusMeta.badgeText}
+					</span>
 				{/if}
 				<img
 					src={property.title_image_thumb || '/placeholder-property.png'}
@@ -998,80 +1296,7 @@
 				</div>
 			</div>
 		</div>
-		<!-- Botones -->
-		<div class="btn__options">
-			<!-- {#if $systStatus !== "sendPropToContacts"}  -->
-			<Button
-				element="button"
-				variant="solid"
-				icon="fa-brands fa-whatsapp whatsapp-icon"
-				on:click={handleWhatsAppClick}
-			>
-				Enviar WhatsApp
-			</Button>
-			<Button
-				element="button"
-				variant="solid"
-				icon="fa-brands fa-facebook"
-				on:click={openSocialSharePopup}
-			>
-				Compartir FB / IG
-			</Button>
-			<Button
-				element="button"
-				variant="solid"
-				icon="fa-solid fa-store"
-				on:click={openMarketplacePopup}
-			>
-				Publicar en Marketplace
-			</Button>
-			<Button
-				element="button"
-				variant="solid"
-				icon="fa-solid fa-solid fa-users-viewfinder"
-				on:click={findCustomers}
-			>
-				Buscar Contactos
-			</Button>
-			{#if isPaused}
-				<button
-					type="button"
-					class="btn-quarantine-toggle reactivate"
-					disabled={isUpdatingPause}
-					on:click={reactivateProperty}
-				>
-					<i class={isUpdatingPause ? 'fa-solid fa-spinner fa-spin' : 'fa-solid fa-play'}></i>
-					<span>{isUpdatingPause ? 'Reactivando...' : 'Reactivar propiedad'}</span>
-				</button>
-			{:else}
-				<button
-					type="button"
-					class="btn-quarantine-toggle pause"
-					disabled={isUpdatingPause}
-					on:click={openPauseModal}
-				>
-					<i class="fa-solid fa-pause"></i>
-					<span>Pausar propiedad</span>
-				</button>
-			{/if}
-			<Button element="button" variant="solid" icon="fa-solid fa-arrow-left" on:click={actCancel}>
-				Regresar
-			</Button>
-			<Button
-				element="button"
-				variant="solid"
-				icon="fa-solid fa-arrow-up-right-from-square"
-				on:click={followLink}
-			>
-				Ir al link
-			</Button>
-
-			<!-- {:else}  -->
-			<Button element="button" variant="solid" icon="fa-solid fa-xmark" on:click={cancel}>
-				Cancelar
-			</Button>
-			<!-- {/if} -->
-		</div>
+		<!-- Barra inferior reemplazada por la barra limpia superior estilo EasyBroker (#637) -->
 
 		<!-- Muestra opciones para buscar contactos interesados (SOLO Etapa 4) -->
 		{#if show__contacts}
@@ -1700,6 +1925,122 @@
 
 			<div class="popup-actions">
 				<button class="btn-cancel" on:click={closeMarketplacePopup}>
+					Cerrar
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
+
+<!-- MODAL UNIFICADO COMPARTIR ANUNCIO ESTILO EASYBROKER (#637) -->
+{#if showShareHubModal}
+	<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+	<!-- svelte-ignore a11y-click-events-have-key-events -->
+	<div
+		class="popup-backdrop"
+		on:click={closeShareHubModal}
+		on:keydown={(e) => e.key === 'Escape' && closeShareHubModal()}
+		role="dialog"
+		aria-modal="true"
+		tabindex="-1"
+	>
+		<!-- svelte-ignore a11y-no-noninteractive-element-interactions -->
+		<div
+			class="popup-card eb-share-modal"
+			on:click|stopPropagation={() => {}}
+			on:keydown|stopPropagation={() => {}}
+			role="document"
+		>
+			<div class="popup-header">
+				<div class="popup-title-group">
+					<i class="fa-solid fa-share-nodes eb-share-icon"></i>
+					<h3>Compartir anuncio</h3>
+				</div>
+				<button class="popup-close-btn" on:click={closeShareHubModal} aria-label="Cerrar">
+					<i class="fa-solid fa-xmark"></i>
+				</button>
+			</div>
+
+			<div class="eb-share-tabs" role="tablist">
+				<button
+					type="button"
+					role="tab"
+					aria-selected={shareHubTab === 'con_datos'}
+					class="eb-share-tab"
+					class:active={shareHubTab === 'con_datos'}
+					on:click={() => {
+						shareHubTab = 'con_datos';
+						shareHubFeedback = '';
+					}}
+				>
+					Con mis datos
+				</button>
+				<button
+					type="button"
+					role="tab"
+					aria-selected={shareHubTab === 'colegas'}
+					class="eb-share-tab"
+					class:active={shareHubTab === 'colegas'}
+					on:click={() => {
+						shareHubTab = 'colegas';
+						shareHubFeedback = '';
+					}}
+				>
+					Para colegas
+				</button>
+			</div>
+
+			<p class="eb-share-mode-hint">
+				{#if shareHubTab === 'con_datos'}
+					Incluye tu enlace personalizado y datos de contacto Match Home.
+				{:else}
+					Ficha limpia y neutra (sin tu teléfono ni email personal) para compartir comisión con colegas.
+				{/if}
+			</p>
+
+			<div class="eb-share-grid">
+				<button type="button" class="eb-share-action-btn" on:click={launchShareHubWhatsApp}>
+					<i class="fa-brands fa-whatsapp eb-ic-wa"></i>
+					<span>WhatsApp</span>
+				</button>
+
+				<button type="button" class="eb-share-action-btn" on:click={copyShareHubLink}>
+					<i class="fa-solid fa-link"></i>
+					<span>Copiar enlace</span>
+				</button>
+
+				<button type="button" class="eb-share-action-btn" on:click={launchShareHubSocial}>
+					<i class="fa-brands fa-facebook eb-ic-fb"></i>
+					<span>Facebook / IG</span>
+				</button>
+
+				<button type="button" class="eb-share-action-btn" on:click={launchShareHubMarketplace}>
+					<i class="fa-solid fa-store eb-ic-mp"></i>
+					<span>
+						Marketplace
+						{#if !marketplaceEligibility.allowed}
+							<small class="eb-tag-warn">(S2/S3)</small>
+						{/if}
+					</span>
+				</button>
+
+				<button type="button" class="eb-share-action-btn" on:click={copyShareHubText}>
+					<i class="fa-regular fa-copy"></i>
+					<span>Copiar ficha texto</span>
+				</button>
+
+				<button type="button" class="eb-share-action-btn" on:click={followLink}>
+					<i class="fa-solid fa-arrow-up-right-from-square"></i>
+					<span>Ver anuncio</span>
+				</button>
+			</div>
+
+			{#if shareHubFeedback}
+				<div class="social-toast-box">{shareHubFeedback}</div>
+			{/if}
+
+			<div class="popup-actions">
+				<button type="button" class="btn-cancel" on:click={closeShareHubModal}>
 					Cerrar
 				</button>
 			</div>
@@ -3362,5 +3703,301 @@
 	.btn-confirm-pause:disabled {
 		opacity: 0.6;
 		cursor: not-allowed;
+	}
+
+	/* ===== ESTILOS BARRA ESTILO EASYBROKER + MENÚ ESTATUS + COMPARTIR (#637) ===== */
+	.eb-page-top {
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+		margin-bottom: 1rem;
+	}
+
+	.eb-toolbar {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 0.65rem;
+	}
+
+	.eb-toolbar-left,
+	.eb-toolbar-right {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 0.5rem;
+	}
+
+	.eb-status-wrapper {
+		position: relative;
+	}
+
+	.eb-pill-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.48rem;
+		padding: 0.48rem 0.9rem;
+		border-radius: 9px;
+		border: 1px solid rgba(148, 163, 184, 0.35);
+		background: rgba(255, 255, 255, 0.92);
+		color: #0f172a;
+		font-size: 0.86rem;
+		font-weight: 600;
+		cursor: pointer;
+		transition: all 0.16s ease;
+	}
+
+	.eb-pill-btn:hover:not(:disabled) {
+		border-color: rgba(99, 102, 241, 0.55);
+		background: #ffffff;
+		transform: translateY(-1px);
+	}
+
+	.eb-pill-btn:disabled {
+		opacity: 0.6;
+		cursor: not-allowed;
+	}
+
+	:global([data-theme="dark"]) .eb-pill-btn {
+		background: rgba(30, 41, 59, 0.92);
+		border-color: rgba(255, 255, 255, 0.16);
+		color: #f1f5f9;
+	}
+
+	:global([data-theme="dark"]) .eb-pill-btn:hover:not(:disabled) {
+		background: rgba(51, 65, 85, 0.95);
+		border-color: rgba(129, 140, 248, 0.55);
+	}
+
+	.eb-pill-primary {
+		background: #4f46e5;
+		border-color: #4f46e5;
+		color: #ffffff;
+	}
+
+	.eb-pill-primary:hover:not(:disabled) {
+		background: #4338ca;
+		border-color: #4338ca;
+	}
+
+	:global([data-theme="dark"]) .eb-pill-primary {
+		background: #4f46e5;
+		border-color: #6366f1;
+		color: #ffffff;
+	}
+
+	:global([data-theme="dark"]) .eb-pill-primary:hover:not(:disabled) {
+		background: #4338ca;
+	}
+
+	.eb-pill-muted {
+		opacity: 0.55;
+	}
+
+	.eb-status-dot {
+		width: 9px;
+		height: 9px;
+		border-radius: 50%;
+		flex-shrink: 0;
+		display: inline-block;
+	}
+
+	.eb-chevron {
+		font-size: 0.7rem;
+		opacity: 0.7;
+		margin-left: 0.1rem;
+	}
+
+	.eb-status-dropdown {
+		position: absolute;
+		top: calc(100% + 6px);
+		left: 0;
+		width: 265px;
+		background: #ffffff;
+		border: 1px solid rgba(148, 163, 184, 0.35);
+		border-radius: 12px;
+		box-shadow: 0 14px 32px rgba(15, 23, 42, 0.22);
+		padding: 0.6rem;
+		z-index: 60;
+		color: #0f172a;
+	}
+
+	:global([data-theme="dark"]) .eb-status-dropdown {
+		background: #1e293b;
+		border-color: rgba(255, 255, 255, 0.14);
+		color: #f8fafc;
+		box-shadow: 0 16px 36px rgba(0, 0, 0, 0.55);
+	}
+
+	.eb-dropdown-title {
+		font-size: 0.78rem;
+		font-weight: 700;
+		opacity: 0.75;
+		padding: 0.2rem 0.5rem 0.45rem;
+	}
+
+	.eb-status-list {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
+
+	.eb-status-item {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		width: 100%;
+		padding: 0.48rem 0.55rem;
+		border-radius: 8px;
+		border: none;
+		background: transparent;
+		color: inherit;
+		font-size: 0.85rem;
+		font-weight: 500;
+		cursor: pointer;
+		text-align: left;
+	}
+
+	.eb-status-item:hover:not(:disabled) {
+		background: rgba(99, 102, 241, 0.1);
+	}
+
+	.eb-status-item.selected {
+		font-weight: 700;
+		background: rgba(99, 102, 241, 0.12);
+	}
+
+	.eb-status-item-left {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+	}
+
+	.eb-radio-ring {
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		border: 2px solid rgba(148, 163, 184, 0.6);
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+	}
+
+	.eb-radio-ring.checked {
+		border-color: #4f46e5;
+		background: #4f46e5;
+	}
+
+	.eb-radio-core {
+		width: 6px;
+		height: 6px;
+		border-radius: 50%;
+		background: #ffffff;
+	}
+
+	.eb-dropdown-note-box {
+		margin-top: 0.45rem;
+		padding-top: 0.45rem;
+		border-top: 1px solid rgba(148, 163, 184, 0.22);
+	}
+
+	.eb-dropdown-note-input {
+		width: 100%;
+		box-sizing: border-box;
+		padding: 0.42rem 0.55rem;
+		border-radius: 7px;
+		border: 1px solid rgba(148, 163, 184, 0.35);
+		background: rgba(248, 250, 252, 0.9);
+		color: inherit;
+		font-size: 0.78rem;
+	}
+
+	:global([data-theme="dark"]) .eb-dropdown-note-input {
+		background: rgba(15, 23, 42, 0.75);
+		border-color: rgba(255, 255, 255, 0.15);
+	}
+
+	.eb-share-modal {
+		max-width: 460px;
+		gap: 0.9rem;
+	}
+
+	.eb-share-icon {
+		font-size: 1.2rem;
+		color: #818cf8;
+	}
+
+	.eb-share-tabs {
+		display: flex;
+		gap: 0.25rem;
+		border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+	}
+
+	.eb-share-tab {
+		flex: 1 1 0;
+		background: transparent;
+		border: none;
+		border-bottom: 2px solid transparent;
+		padding: 0.55rem 0.65rem;
+		color: rgba(255, 255, 255, 0.68);
+		font-size: 0.88rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.eb-share-tab.active {
+		color: #ffffff;
+		border-bottom-color: #6366f1;
+	}
+
+	.eb-share-mode-hint {
+		margin: 0;
+		font-size: 0.79rem;
+		color: rgba(226, 232, 240, 0.85);
+	}
+
+	.eb-share-grid {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 0.55rem;
+	}
+
+	.eb-share-action-btn {
+		display: flex;
+		align-items: center;
+		gap: 0.55rem;
+		padding: 0.68rem 0.85rem;
+		border-radius: 9px;
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		background: rgba(30, 41, 59, 0.75);
+		color: #f8fafc;
+		font-size: 0.86rem;
+		font-weight: 600;
+		cursor: pointer;
+		text-align: left;
+		transition: all 0.15s ease;
+	}
+
+	.eb-share-action-btn:hover {
+		border-color: rgba(129, 140, 248, 0.65);
+		background: rgba(51, 65, 85, 0.9);
+	}
+
+	.eb-ic-wa { color: #22c55e; }
+	.eb-ic-fb { color: #3b82f6; }
+	.eb-ic-mp { color: #f59e0b; }
+
+	.eb-tag-warn {
+		font-size: 0.72rem;
+		color: #fbbf24;
+		margin-left: 0.25rem;
+	}
+
+	@media (max-width: 640px) {
+		.eb-share-grid {
+			grid-template-columns: 1fr;
+		}
 	}
 </style>

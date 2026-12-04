@@ -40,6 +40,10 @@ const INACTIVE_PROPERTY_STATUSES = new Set([
 	'pausada',
 	'paused',
 	'cuarentena',
+	'not_published',
+	'no_publicada',
+	'reservada',
+	'reserved',
 	'sold',
 	'rented',
 	'suspended',
@@ -58,6 +62,67 @@ export const PROPERTY_PAUSE_REASONS = [
 	'Apartada',
 	'Pausa del propietario',
 	'Otro'
+] as const;
+
+export type PropertyStatusKey =
+	| 'not_published'
+	| 'available'
+	| 'suspendida'
+	| 'reservada'
+	| 'vendida'
+	| 'rentada';
+
+export interface PropertyStatusOption {
+	key: PropertyStatusKey;
+	label: string;
+	dotColor: string;
+	isActive: boolean;
+	badgeText: string;
+}
+
+export const PROPERTY_STATUS_OPTIONS: readonly PropertyStatusOption[] = [
+	{
+		key: 'not_published',
+		label: 'No publicada',
+		dotColor: '#94a3b8',
+		isActive: false,
+		badgeText: 'NO PUBLICADA'
+	},
+	{
+		key: 'available',
+		label: 'Publicada',
+		dotColor: '#22c55e',
+		isActive: true,
+		badgeText: 'PUBLICADA'
+	},
+	{
+		key: 'suspendida',
+		label: 'Suspendida',
+		dotColor: '#ef4444',
+		isActive: false,
+		badgeText: 'SUSPENDIDA'
+	},
+	{
+		key: 'reservada',
+		label: 'Reservada',
+		dotColor: '#f59e0b',
+		isActive: false,
+		badgeText: 'RESERVADA'
+	},
+	{
+		key: 'vendida',
+		label: 'Vendida',
+		dotColor: '#6366f1',
+		isActive: false,
+		badgeText: 'VENDIDA'
+	},
+	{
+		key: 'rentada',
+		label: 'Rentada',
+		dotColor: '#3b82f6',
+		isActive: false,
+		badgeText: 'RENTADA'
+	}
 ] as const;
 
 const CODE_RANGE_BOUNDS: Record<string, { min: number; max: number }> = {
@@ -350,6 +415,73 @@ export function isAvailableProperty(prop: Partial<Property> | any): boolean {
 	const status = normalizeMatchText(prop.property_status || prop.status);
 	if (!status) return true;
 	return !INACTIVE_PROPERTY_STATUSES.has(status);
+}
+
+export function resolvePropertyStatusKey(
+	prop: Partial<Property> | any | null | undefined
+): PropertyStatusKey {
+	if (!prop) return 'available';
+	const status = normalizeMatchText(prop.property_status || prop.status);
+	if (status === 'not_published' || status === 'no_publicada') return 'not_published';
+	if (status === 'reservada' || status === 'reserved') return 'reservada';
+	if (status === 'vendida' || status === 'sold') return 'vendida';
+	if (status === 'rentada' || status === 'rented') return 'rentada';
+	if (status === 'suspendida' || status === 'suspended') return 'suspendida';
+	if (
+		prop.isPaused === true ||
+		status === 'pausada' ||
+		status === 'paused' ||
+		status === 'cuarentena'
+	) {
+		const reason = normalizeMatchText(prop.pauseReason);
+		if (reason.includes('apartada') || reason.includes('tramite')) {
+			return 'reservada';
+		}
+		return 'suspendida';
+	}
+	return 'available';
+}
+
+export function getPropertyStatusMeta(
+	prop: Partial<Property> | any | null | undefined
+): PropertyStatusOption {
+	const key = resolvePropertyStatusKey(prop);
+	return PROPERTY_STATUS_OPTIONS.find((opt) => opt.key === key) || PROPERTY_STATUS_OPTIONS[1];
+}
+
+export function buildStatusUpdatePayload(
+	statusKey: PropertyStatusKey,
+	note = '',
+	nowMs = Date.now()
+): {
+	isPaused: boolean;
+	property_status: PropertyStatusKey;
+	pauseReason: string;
+	pauseNote: string;
+	pausedAt: number | null;
+	updated_at: string;
+} {
+	const iso = new Date(nowMs).toISOString();
+	if (statusKey === 'available') {
+		return {
+			isPaused: false,
+			property_status: 'available',
+			pauseReason: '',
+			pauseNote: '',
+			pausedAt: null,
+			updated_at: iso
+		};
+	}
+	const meta =
+		PROPERTY_STATUS_OPTIONS.find((opt) => opt.key === statusKey) || PROPERTY_STATUS_OPTIONS[2];
+	return {
+		isPaused: true,
+		property_status: statusKey,
+		pauseReason: meta.label,
+		pauseNote: String(note || '').trim(),
+		pausedAt: nowMs,
+		updated_at: iso
+	};
 }
 
 export function getPropertyAmenities(prop: Partial<Property> | any): string[] {
