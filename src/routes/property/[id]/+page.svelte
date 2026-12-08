@@ -18,9 +18,17 @@
 	} from '$lib/functions/propertyMatching';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
-	import { contactsStore, binnaclesStore, propertiesStore, systStatus } from '$lib/stores/dataStore';
+	import { contactsStore, binnaclesStore, propertiesStore, ebColleaguesStore, systStatus } from '$lib/stores/dataStore';
 	import { whatsappBroadcastStore } from '$lib/stores/whatsappBroadcastStore';
 	import { notifications } from '$lib/stores/notificationStore';
+	import EbColleaguePhoneModal from '$lib/components/EbColleaguePhoneModal.svelte';
+	import {
+		moveEBToL1,
+		needsEBReconfirmation,
+		resolveColleaguePhone,
+		returnL1ToEB,
+		sendColleagueWhatsApp
+	} from '$lib/functions/propertiesEB';
 	import { deleteDoc, updateDoc, doc, addDoc, collection } from 'firebase/firestore';
 	import { db } from '$lib/firebase_toggle';
 	import { diaTarde } from '$lib/functions/dateFunctions';
@@ -39,6 +47,65 @@
 	// findPropertiesForContact
 	export let data;
 	let property = data.property as Property;
+	$: isL2Property = data?.collectionSource === 'propertiesEB';
+	$: isFromEB = Boolean(isL2Property || property?.fromPropertiesEB || property?.inL1);
+	$: ebNeedsReconfirm = isFromEB && needsEBReconfirmation(property, 30);
+	let ebBusy = false;
+	let ebPhoneModalOpen = false;
+	let ebPhoneModalMode: 'wa1' | 'wa2' = 'wa1';
+
+	async function handleDetailColleagueWA(mode: 'wa1' | 'wa2') {
+		const savedPhone = resolveColleaguePhone(property, $ebColleaguesStore);
+		if (!savedPhone) {
+			ebPhoneModalMode = mode;
+			ebPhoneModalOpen = true;
+			return;
+		}
+		try {
+			const res = await sendColleagueWhatsApp(property, mode, savedPhone);
+			property = {
+				...property,
+				agentPhone: savedPhone,
+				...(mode === 'wa1' ? { waRequestedAtMs: res.nowMs } : { waReconfirmedAtMs: res.nowMs })
+			};
+			notifications.success(
+				mode === 'wa1'
+					? '📲 WhatsApp de disponibilidad y autorización abierto.'
+					: '📲 WhatsApp de reconfirmación (>30d) abierto.',
+				4500
+			);
+		} catch (err: any) {
+			notifications.error(err?.message || 'Error al abrir WhatsApp al colega.', 5000);
+		}
+	}
+
+	async function handleDetailMoveToL1() {
+		if (ebBusy) return;
+		ebBusy = true;
+		try {
+			const res = await moveEBToL1(property);
+			property = { ...property, inL1: true, l1DocId: res.l1DocId, movedToL1AtMs: res.nowMs };
+			notifications.success('✅ Propiedad copiada a L1 como No publicada (marca de agua "En L1" en L2).', 5500);
+		} catch (err: any) {
+			notifications.error(err?.message || 'No se pudo pasar a L1.', 5000);
+		} finally {
+			ebBusy = false;
+		}
+	}
+
+	async function handleDetailReturnToL2() {
+		if (ebBusy) return;
+		ebBusy = true;
+		try {
+			await returnL1ToEB(property);
+			notifications.info('↩️ Propiedad regresada a L2 y eliminada de L1.', 4500);
+			goto('/properties');
+		} catch (err: any) {
+			notifications.error(err?.message || 'No se pudo regresar a L2.', 5000);
+		} finally {
+			ebBusy = false;
+		}
+	}
 	let show__contacts = false;
 	let contInterested = 'Por_Enviar';
 	let contInterest: Contact[] = [];
@@ -1103,11 +1170,14 @@
 					<button
 						type="button"
 						class="eb-pill-btn"
-						class:eb-pill-muted={isPaused}
+						class:eb-pill-muted={isPaused || isL2Property}
+						disabled={isL2Property}
 						on:click={findCustomers}
-						title={isPaused
-							? 'Propiedad no publicada: cámbiala a Publicada para difundir'
-							: 'Buscar contactos Etapa 4 compatibles'}
+						title={isL2Property
+							? 'En L2 (Bolsa EB): pasa primero a L1 para compartir a leads'
+							: isPaused
+								? 'Propiedad no publicada: cámbiala a Publicada para difundir'
+								: 'Buscar contactos Etapa 4 compatibles'}
 					>
 						<i class="fa-solid fa-users-viewfinder"></i>
 						<span>Buscar Contactos</span>
@@ -1118,7 +1188,9 @@
 					<button
 						type="button"
 						class="eb-pill-btn eb-pill-primary"
+						disabled={isL2Property}
 						on:click={openShareHubModal}
+						title={isL2Property ? 'Pasa primero a L1 para compartir 1 a 1 con clientes' : 'Compartir propiedad'}
 					>
 						<i class="fa-solid fa-share-nodes"></i>
 						<span>Compartir</span>
@@ -1131,6 +1203,54 @@
 				</div>
 			</div>
 		</div>
+
+		{#if isFromEB}
+			<div class="eb-colleague-banner">
+				<div class="eb-colleague-info">
+					<div class="eb-colleague-title">
+						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if property.inL1 && isL2Property}
+							<span class="eb-l1-pill">✅ Ya en L1</span>
+						{/if}
+						{#if ebNeedsReconfirm}
+							<span class="eb-warn-pill">⚠️ +30 días · Reconfirmar</span>
+						{/if}
+					</div>
+					<div class="eb-colleague-meta">
+						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+						{#if property.ebUrl}
+							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+								Ver ficha en EasyBroker ↗
+							</a>
+						{/if}
+					</div>
+				</div>
+				<div class="eb-colleague-actions">
+					<button type="button" class="eb-pill-btn eb-wa-btn" on:click={() => handleDetailColleagueWA('wa1')}>
+						<i class="fa-brands fa-whatsapp"></i>
+						<span>WA 1 · Pedir</span>
+					</button>
+					{#if ebNeedsReconfirm || property.waRequestedAtMs}
+						<button type="button" class="eb-pill-btn eb-wa2-btn" on:click={() => handleDetailColleagueWA('wa2')}>
+							<i class="fa-brands fa-whatsapp"></i>
+							<span>WA 2 · Reconfirmar</span>
+						</button>
+					{/if}
+					{#if isL2Property && !property.inL1}
+						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
+							<span>➡️ Pasar a L1 (No publicada)</span>
+						</button>
+					{:else if property.inL1 || property.fromPropertiesEB}
+						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
+							<span>↩️ Regresar a L2</span>
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
 
 		{#if isPaused}
 			<div class="pause-quarantine-banner" role="alert">
@@ -1170,7 +1290,55 @@
 		<div class="prop__ima__info" class:is-paused-card={isPaused}>
 			<div class="prop__image">
 				<p class="prop__clave">{property.public_id}</p>
-				{#if isPaused}
+				{#if isFromEB}
+			<div class="eb-colleague-banner">
+				<div class="eb-colleague-info">
+					<div class="eb-colleague-title">
+						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if property.inL1 && isL2Property}
+							<span class="eb-l1-pill">✅ Ya en L1</span>
+						{/if}
+						{#if ebNeedsReconfirm}
+							<span class="eb-warn-pill">⚠️ +30 días · Reconfirmar</span>
+						{/if}
+					</div>
+					<div class="eb-colleague-meta">
+						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+						{#if property.ebUrl}
+							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+								Ver ficha en EasyBroker ↗
+							</a>
+						{/if}
+					</div>
+				</div>
+				<div class="eb-colleague-actions">
+					<button type="button" class="eb-pill-btn eb-wa-btn" on:click={() => handleDetailColleagueWA('wa1')}>
+						<i class="fa-brands fa-whatsapp"></i>
+						<span>WA 1 · Pedir</span>
+					</button>
+					{#if ebNeedsReconfirm || property.waRequestedAtMs}
+						<button type="button" class="eb-pill-btn eb-wa2-btn" on:click={() => handleDetailColleagueWA('wa2')}>
+							<i class="fa-brands fa-whatsapp"></i>
+							<span>WA 2 · Reconfirmar</span>
+						</button>
+					{/if}
+					{#if isL2Property && !property.inL1}
+						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
+							<span>➡️ Pasar a L1 (No publicada)</span>
+						</button>
+					{:else if property.inL1 || property.fromPropertiesEB}
+						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
+							<span>↩️ Regresar a L2</span>
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
+		{#if isPaused}
 					<span class="detail-paused-badge" style="background: {currentStatusMeta.dotColor};">
 						⏸ {currentStatusMeta.badgeText}
 					</span>
@@ -1996,7 +2164,55 @@
 				{/if}
 			</p>
 
-			{#if isPaused}
+			{#if isFromEB}
+			<div class="eb-colleague-banner">
+				<div class="eb-colleague-info">
+					<div class="eb-colleague-title">
+						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if property.inL1 && isL2Property}
+							<span class="eb-l1-pill">✅ Ya en L1</span>
+						{/if}
+						{#if ebNeedsReconfirm}
+							<span class="eb-warn-pill">⚠️ +30 días · Reconfirmar</span>
+						{/if}
+					</div>
+					<div class="eb-colleague-meta">
+						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+						{#if property.ebUrl}
+							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+								Ver ficha en EasyBroker ↗
+							</a>
+						{/if}
+					</div>
+				</div>
+				<div class="eb-colleague-actions">
+					<button type="button" class="eb-pill-btn eb-wa-btn" on:click={() => handleDetailColleagueWA('wa1')}>
+						<i class="fa-brands fa-whatsapp"></i>
+						<span>WA 1 · Pedir</span>
+					</button>
+					{#if ebNeedsReconfirm || property.waRequestedAtMs}
+						<button type="button" class="eb-pill-btn eb-wa2-btn" on:click={() => handleDetailColleagueWA('wa2')}>
+							<i class="fa-brands fa-whatsapp"></i>
+							<span>WA 2 · Reconfirmar</span>
+						</button>
+					{/if}
+					{#if isL2Property && !property.inL1}
+						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
+							<span>➡️ Pasar a L1 (No publicada)</span>
+						</button>
+					{:else if property.inL1 || property.fromPropertiesEB}
+						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
+							<span>↩️ Regresar a L2</span>
+						</button>
+					{/if}
+				</div>
+			</div>
+		{/if}
+
+		{#if isPaused}
 				<div class="eb-share-private-notice">
 					🔒 Estatus actual: <strong>{currentStatusMeta.label}</strong> · Solo visible para quien reciba el enlace personalizado (oculta del catálogo público, FB/IG y Marketplace).
 				</div>
@@ -2152,6 +2368,20 @@
 		</div>
 	</div>
 {/if}
+
+<EbColleaguePhoneModal
+	open={ebPhoneModalOpen}
+	{property}
+	mode={ebPhoneModalMode}
+	onClose={() => (ebPhoneModalOpen = false)}
+	onSent={({ phone, mode, nowMs }) => {
+		property = {
+			...property,
+			agentPhone: phone,
+			...(mode === 'wa1' ? { waRequestedAtMs: nowMs } : { waReconfirmedAtMs: nowMs })
+		};
+	}}
+/>
 
 <style>
 	/* POPUP MODAL STYLES (ATAIR Brand Identity) */
@@ -4028,5 +4258,88 @@
 		.eb-share-grid {
 			grid-template-columns: 1fr;
 		}
+	}
+
+	.eb-colleague-banner {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding: 0.75rem 1rem;
+		margin-bottom: 0.85rem;
+		border-radius: 10px;
+		background: rgba(2, 132, 199, 0.14);
+		border: 1px solid rgba(56, 189, 248, 0.4);
+		color: #e0f2fe;
+	}
+
+	.eb-colleague-title {
+		font-size: 0.9rem;
+		font-weight: 700;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		margin-bottom: 0.3rem;
+	}
+
+	.eb-colleague-meta {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.85rem;
+		font-size: 0.8rem;
+		color: #bae6fd;
+	}
+
+	.eb-ext-link {
+		color: #38bdf8;
+		text-decoration: underline;
+	}
+
+	.eb-l1-pill {
+		background: #16a34a;
+		color: #ffffff;
+		font-size: 0.72rem;
+		padding: 0.12rem 0.5rem;
+		border-radius: 999px;
+	}
+
+	.eb-warn-pill {
+		background: #ea580c;
+		color: #ffffff;
+		font-size: 0.72rem;
+		padding: 0.12rem 0.5rem;
+		border-radius: 999px;
+	}
+
+	.eb-colleague-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.45rem;
+	}
+
+	.eb-wa-btn {
+		background: rgba(22, 163, 74, 0.25) !important;
+		border-color: rgba(34, 197, 94, 0.55) !important;
+		color: #86efac !important;
+	}
+
+	.eb-wa2-btn {
+		background: rgba(234, 88, 12, 0.25) !important;
+		border-color: rgba(251, 146, 60, 0.55) !important;
+		color: #fed7aa !important;
+	}
+
+	.eb-l1-btn {
+		background: rgba(2, 132, 199, 0.32) !important;
+		border-color: rgba(56, 189, 248, 0.6) !important;
+		color: #e0f2fe !important;
+	}
+
+	.eb-ret-btn {
+		background: rgba(217, 119, 6, 0.28) !important;
+		border-color: rgba(251, 191, 36, 0.55) !important;
+		color: #fde68a !important;
 	}
 </style>

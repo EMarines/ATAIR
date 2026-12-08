@@ -19,6 +19,7 @@
 	import Button from './Button.svelte';
 	import {
 		typeContacts,
+		operationalContactRoles,
 		modeContact,
 		typeProperties,
 		modePays,
@@ -34,7 +35,12 @@
 	import { ranPrice } from '$lib/functions/rangeValue';
 	import { convertOperationEbFb } from '$lib/functions/converterEb-Fb';
 	import { getProposalUrl, ensureContactInProposalUrl } from '$lib/functions/urlUtils';
-	import { normalizeStage, toCanonicalStageLabel, CANONICAL_STAGE_LABELS } from '$lib/functions/contactBadge';
+	import {
+		normalizeStage,
+		toCanonicalStageLabel,
+		CANONICAL_STAGE_LABELS,
+		isOtherContactType
+	} from '$lib/functions/contactBadge';
 	import { buildSingleCopilotoCandidate, getChihuahuaDateKey } from '$lib/functions/copilotoPlanner';
 	import {
 		buildFallbackCopilotoCard,
@@ -646,10 +652,12 @@
 			t.includes('inmobiliaria') ||
 			t.includes('colaborador') ||
 			t.includes('asesor') ||
-			t.includes('sinergia')
+			t.includes('sinergia') ||
+			isOtherContactType(t)
 		) {
 			return true;
 		}
+		if (normalizeStage(contactData.contactStage) === 'NA') return true;
 		const proc = String(contactData.procedencia || '').trim().toUpperCase();
 		return proc === 'S1' || proc === 'S2' || proc === 'S3';
 	}
@@ -932,6 +940,7 @@
 		if (r === 'Inmobiliaria' || r === 'Colaborador') return 'Agente Inmobiliario';
 		if (r === 'Venta') return 'Comprador';
 		if (r === 'Renta') return 'Arrendatario';
+		if (r === 'Otros') return 'Otro';
 		return r;
 	}
 
@@ -951,16 +960,20 @@
 				...existingContact,
 				company: (existingContact as any).company || (existingContact as any).inmobiliaria || '',
 				inmobiliaria: (existingContact as any).inmobiliaria || (existingContact as any).company || '',
+				operationalRole: (existingContact as any).operationalRole || '',
 				procedencia: existingContact.procedencia || '',
 				typeContact: normalizedInitialType,
 				contactStage: isOwnerContactType(normalizedInitialType)
 					? 'OW'
-					: toCanonicalStageLabel(existingContact)
+					: isOtherContactType(normalizedInitialType)
+						? 'NA'
+						: toCanonicalStageLabel(existingContact)
 		  }
 		: {
 				budget: 0, // Valor numérico por defecto
 				company: '',
 				inmobiliaria: '',
+				operationalRole: '',
 				procedencia: '',
 				comContact: '',
 				contactStage: CANONICAL_STAGE_LABELS[1],
@@ -990,6 +1003,7 @@
 	let budgetStringForInput: string = String(contact.budget);
 
 	$: isOwnerType = isOwnerContactType(contact.typeContact);
+	$: isOtherType = isOtherContactType(contact.typeContact);
 
 	$: isAgentType = Boolean(
 		contact.typeContact &&
@@ -1145,7 +1159,9 @@
 			const nowMs = Date.now();
 			const resolvedStage = isOwnerType
 				? 'OW'
-				: toCanonicalStageLabel(contact.contactStage || CANONICAL_STAGE_LABELS[1]);
+				: isOtherType
+					? 'NA'
+					: toCanonicalStageLabel(contact.contactStage || CANONICAL_STAGE_LABELS[1]);
 			const normalizedResolvedStage = normalizeStage(resolvedStage);
 			const isPausedStage = normalizedResolvedStage === 'PAU';
 			const isInactiveStage = normalizedResolvedStage === 'IN';
@@ -1184,6 +1200,7 @@
 				color: contact.color || '',
 				company: (contact as any).company || (contact as any).inmobiliaria || '',
 				inmobiliaria: (contact as any).inmobiliaria || (contact as any).company || '',
+				operationalRole: isOtherType ? (contact.operationalRole || '') : '',
 				procedencia: contact.procedencia || '',
 				contactType: contact.contactType || '',
 				contMode: contact.contMode || '',
@@ -1501,6 +1518,8 @@
 						}
 						if (isOwnerContactType(e.detail)) {
 							contact.contactStage = 'OW';
+						} else if (isOtherContactType(e.detail)) {
+							contact.contactStage = 'NA';
 						} else if (t.includes('arrendatario')) {
 							const currentStage = String(contact.contactStage || '').toUpperCase();
 							if (currentStage.includes('4') || currentStage.includes('A2')) {
@@ -1508,7 +1527,10 @@
 							} else if (!currentStage.startsWith('A')) {
 								contact.contactStage = 'A1';
 							}
-						} else if (String(contact.contactStage || '').trim().toUpperCase() === 'OW') {
+						} else if (
+							String(contact.contactStage || '').trim().toUpperCase() === 'OW' ||
+							String(contact.contactStage || '').trim().toUpperCase() === 'NA'
+						) {
 							contact.contactStage = CANONICAL_STAGE_LABELS[1];
 						}
 					}}
@@ -1521,6 +1543,32 @@
 					on:change={(e) => (contact.selecMC = e.detail)}
 				/>
 			</div>
+
+			<!-- Si se selecciona Otro (Valuador, Broker, Notaría, Tramitador, etc.), se despliega Especialidad y Oficina sin etapa -->
+			{#if isOtherType}
+				<div class="agent-corporate-section other-operational-section" transition:slide={{ duration: 220 }}>
+					<div class="fields-grid-2">
+						<InputOptions
+							identificador="operationalRole"
+							name="Especialidad / Rol operativo"
+							choices={operationalContactRoles}
+							value={contact.operationalRole ? String(contact.operationalRole) : ''}
+							on:change={(e) => (contact.operationalRole = e.detail)}
+						/>
+						<div class="input-group">
+							<InputText
+								identifier="otherCompany"
+								name="Oficina / Notaría / Institución"
+								bind:value={contact.company}
+							/>
+						</div>
+					</div>
+					<div class="owner-stage-badge other-stage-badge" title="Contactos operativos sin etapa del embudo (NA)">
+						<span class="owner-stage-pill other-stage-pill">NA</span>
+						<span class="owner-stage-label">Sin etapa asignada · Excluido de Copiloto IA y difusiones</span>
+					</div>
+				</div>
+			{/if}
 
 			<!-- Si se selecciona Agente Inmobiliario o Constructor, se despliegan Empresa y Tipo de Sinergia -->
 			{#if isAgentType}
@@ -1651,7 +1699,17 @@
 							on:change={(e) => (contact.modePay = e.detail)}
 						/>
 
-						{#if !isOwnerType}
+						{#if isOwnerType}
+							<div class="owner-stage-badge" title="Los propietarios no pertenecen a una etapa del embudo">
+								<span class="owner-stage-pill">OW</span>
+								<span class="owner-stage-label">Propietario (Sin etapa)</span>
+							</div>
+						{:else if isOtherType}
+							<div class="owner-stage-badge other-stage-badge" title="Contactos operativos sin etapa del embudo (NA)">
+								<span class="owner-stage-pill other-stage-pill">NA</span>
+								<span class="owner-stage-label">Otro · Sin etapa (NA)</span>
+							</div>
+						{:else}
 							<InputOptions
 								identificador="contactStage"
 								name="Etapa"
@@ -1659,11 +1717,6 @@
 								value={contact.contactStage ? String(contact.contactStage) : ''}
 								on:change={(e) => (contact.contactStage = e.detail)}
 							/>
-						{:else}
-							<div class="owner-stage-badge" title="Los propietarios no pertenecen a una etapa del embudo">
-								<span class="owner-stage-pill">OW</span>
-								<span class="owner-stage-label">Propietario (Sin etapa)</span>
-							</div>
 						{/if}
 					</div>
 					<div class="fields-grid-2">
@@ -2194,5 +2247,20 @@
 	.owner-stage-label {
 		color: var(--text-secondary, #e2e8f0);
 		font-weight: 500;
+	}
+
+	.other-operational-section {
+		background: rgba(100, 116, 139, 0.08);
+		border-color: rgba(148, 163, 184, 0.25);
+	}
+
+	.other-stage-badge {
+		background: rgba(71, 85, 105, 0.22);
+		border-color: rgba(148, 163, 184, 0.45);
+		color: #cbd5e1;
+	}
+
+	.other-stage-pill {
+		background: #64748b !important;
 	}
 </style>

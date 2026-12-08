@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { toComaSep } from '$lib/functions/format';
-	import { isPausedProperty } from '$lib/functions/propertyMatching';
+	import { isPausedProperty, resolvePropertyStatusKey } from '$lib/functions/propertyMatching';
+	import { needsEBReconfirmation } from '$lib/functions/propertiesEB';
 	import type { Property } from '$types';
 	import { onMount } from 'svelte';
 
@@ -8,6 +9,8 @@
 	export let selectable = false;
 	export let onSelect = () => {};
 	export let isSelected = false;
+	export let showEbBadges = false;
+	export let reconfirmDays = 30;
 
 	let imgError = false;
 	$: rawImg = property?.title_image_thumb || property?.title_image_full || property?.imagenPrincipal || property?.imagenMiniatura || (Array.isArray(property?.images) && property?.images[0]) || (Array.isArray(property?.property_images) && (typeof property?.property_images[0] === 'string' ? property?.property_images[0] : property?.property_images[0]?.url)) || '';
@@ -16,7 +19,12 @@
 		imgError = false;
 	}
 	$: propertyCode = property?.clavePropiedad || property?.public_id || property?.id || '';
+	$: statusKey = resolvePropertyStatusKey(property);
+	$: isNotPublished = statusKey === 'not_published';
 	$: paused = isPausedProperty(property);
+	$: ebInL1 = showEbBadges && Boolean(property?.inL1);
+	$: ebRequested = showEbBadges && !ebInL1 && Boolean(property?.waRequestedAtMs);
+	$: ebNeedsReconfirm = showEbBadges && needsEBReconfirmation(property, reconfirmDays);
 	$: pauseTooltip = paused
 		? `En pausa${property?.pauseReason ? `: ${property.pauseReason}` : ''}${property?.pauseNote ? ` — ${property.pauseNote}` : ''}`
 		: '';
@@ -72,7 +80,15 @@
 			{#if imgError}
 				<div class="img-error-overlay">Sin imagen</div>
 			{/if}
-			{#if paused}
+			{#if ebInL1}
+				<span class="card-badge-eb-l1" title="Ya copiada a L1 (No publicada)">✅ En L1</span>
+			{:else if ebNeedsReconfirm}
+				<span class="card-badge-eb-warn" title="Más de {reconfirmDays} días: reconfirmar disponibilidad">⚠️ +{reconfirmDays}d</span>
+			{:else if ebRequested}
+				<span class="card-badge-eb-req" title="Solicitud enviada por WhatsApp">📩 Solicitada</span>
+			{:else if isNotPublished}
+				<span class="card-badge-notpub" title={pauseTooltip || 'Solo visible por enlace 1 a 1'}>🔒 No publicada</span>
+			{:else if paused}
 				<span class="card-badge-paused" title={pauseTooltip}>⏸ En pausa</span>
 			{/if}
 			{#if propertyCode}
@@ -234,6 +250,46 @@
 		z-index: 6;
 		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 		pointer-events: auto;
+	}
+
+	.card-badge-notpub,
+	.card-badge-eb-l1,
+	.card-badge-eb-req,
+	.card-badge-eb-warn {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		padding: 2px 7px;
+		border-radius: 999px;
+		font-size: 0.68rem;
+		font-weight: 700;
+		z-index: 6;
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+		pointer-events: auto;
+	}
+
+	.card-badge-notpub {
+		background: rgba(71, 85, 105, 0.94);
+		color: #f8fafc;
+		border: 1px solid rgba(148, 163, 184, 0.65);
+	}
+
+	.card-badge-eb-l1 {
+		background: rgba(22, 163, 74, 0.95);
+		color: #f0fdf4;
+		border: 1px solid rgba(134, 239, 172, 0.75);
+	}
+
+	.card-badge-eb-req {
+		background: rgba(37, 99, 235, 0.94);
+		color: #eff6ff;
+		border: 1px solid rgba(147, 197, 253, 0.75);
+	}
+
+	.card-badge-eb-warn {
+		background: rgba(234, 88, 12, 0.95);
+		color: #fff7ed;
+		border: 1px solid rgba(253, 186, 116, 0.8);
 	}
 
 	.img-error-overlay {

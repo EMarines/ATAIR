@@ -2,6 +2,7 @@
 	import { toComaSep, toTele } from '$lib/functions/format';
 	import { formatDate } from '$lib/functions/dateFunctions';
 	import type { Contact } from '$types';
+	import { isOtherContactType } from '$lib/functions/contactBadge';
 	import { onMount } from 'svelte';
 	import { contactsStore } from '$lib/stores/dataStore';
 
@@ -68,8 +69,16 @@
 		);
 	})();
 
-	$: isArrendatario = (() => {
+	$: isOther = (() => {
 		if (!cont || isAgent || isOwner) return false;
+		const raw = cont as any;
+		const type = (cont.typeContact || cont.contactType || raw.tipo || '').toLowerCase();
+		const stageUpper = String(cont.contactStage || '').trim().toUpperCase();
+		return isOtherContactType(type) || stageUpper === 'NA';
+	})();
+
+	$: isArrendatario = (() => {
+		if (!cont || isAgent || isOwner || isOther) return false;
 		const raw = cont as any;
 		const type = (cont.typeContact || cont.contactType || raw.tipo || '').toLowerCase();
 		const notes = (cont.notes || raw.comContact || raw.notas || '').toLowerCase();
@@ -112,7 +121,7 @@
 </script>
 
 {#if isValidContact}
-	<div class="card" class:card--agent={isAgent} class:card--owner={isOwner} class:card--arrendatario={isArrendatario}>
+	<div class="card" class:card--agent={isAgent} class:card--owner={isOwner} class:card--arrendatario={isArrendatario} class:card--other={isOther}>
 		<div class="card__infoHead">
 			<span class="date">Alta: {formatDate(cont.createdAt)}</span>
 		</div>
@@ -121,6 +130,10 @@
 			<span class="card__Title">{cont.name} {cont.lastname}</span>
 			{#if isAgent && agentCompany}
 				<span class="card__SubCompany">🏢 {agentCompany}</span>
+			{:else if isOther && (cont.operationalRole || agentCompany)}
+				<span class="card__SubCompany">
+					🗂️ {[cont.operationalRole, agentCompany].filter(Boolean).join(' · ')}
+				</span>
 			{/if}
 		</div>
 
@@ -131,7 +144,7 @@
 			{#if cont.email}
 				<span title={cont.email}> <i class="fa-regular fa-envelope"></i></span>
 			{/if}
-			{#if !isAgent}
+			{#if !isAgent && !isOther}
 				{#if cont.budget}
 					<span
 						><i class="fa-solid fa-money-check-dollar"></i> $ {toComaSep(Number(cont.budget))}.</span
@@ -206,6 +219,10 @@
 
 	.card--arrendatario {
 		border-left: 3.5px solid #0284c7;
+	}
+
+	.card--other {
+		border-left: 3.5px solid #64748b;
 	}
 
 	.card--invalid {

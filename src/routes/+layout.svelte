@@ -3,8 +3,8 @@
 	import { db, isSandbox, currentProjectId } from '$lib/firebase_toggle';
 	import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 	import type { QuerySnapshot, DocumentData } from 'firebase/firestore';
-	import { contactsStore, binnaclesStore, propertiesStore } from '$lib/stores/dataStore';
-	import type { Contact, Binnacle, Property } from '$types';
+	import { contactsStore, binnaclesStore, propertiesStore, propertiesEBStore, ebColleaguesStore } from '$lib/stores/dataStore';
+	import type { Contact, Binnacle, Property, EbColleague } from '$types';
 	import { Navbar, Footer } from '$components';
 	import NotificationContainer from '$lib/components/NotificationContainer.svelte';
 	import WhatsappBroadcastMonitor from '$lib/components/WhatsappBroadcastMonitor.svelte';
@@ -174,13 +174,38 @@
 			binnaclesStore.set([]);
 		}
 
-		// 2. SUSCRIPCIONES PÚBLICAS (Propiedades)
+		// 2. SUSCRIPCIONES PÚBLICAS (Propiedades L1 y Radar Bolsa EB L2)
 		// Todos los usuarios autenticados pueden ver propiedades
 		unsubscribes.push(
 			onSnapshot(collection(getDb(), 'properties'), (snapshot: QuerySnapshot<DocumentData>) => {
 				const datos = snapshot.docs.map((doc) => normalizeProperty(doc.data(), doc.id));
 				propertiesStore.set(datos);
 			})
+		);
+
+		unsubscribes.push(
+			onSnapshot(
+				collection(getDb(), 'propertiesEB'),
+				(snapshot: QuerySnapshot<DocumentData>) => {
+					const datos = snapshot.docs.map((doc) => normalizeProperty(doc.data(), doc.id));
+					propertiesEBStore.set(datos);
+				},
+				(err) => console.warn('Listener propertiesEB:', err)
+			)
+		);
+
+		unsubscribes.push(
+			onSnapshot(
+				collection(getDb(), 'eb_colleagues'),
+				(snapshot: QuerySnapshot<DocumentData>) => {
+					const cols = snapshot.docs.map((doc) => ({
+						id: doc.id,
+						...doc.data()
+					})) as EbColleague[];
+					ebColleaguesStore.set(cols);
+				},
+				(err) => console.warn('Listener eb_colleagues:', err)
+			)
 		);
 	}
 </script>

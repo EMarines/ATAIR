@@ -72,6 +72,18 @@ export type {
 	PropertyMatchOptions,
 	SynergyLevel
 } from './propertyMatching';
+export {
+	buildColleagueKey,
+	resolveColleaguePhone,
+	saveColleaguePhone,
+	buildColleagueWA1Message,
+	buildColleagueWA2Message,
+	sendColleagueWhatsApp,
+	getPropertyEBAgeDays,
+	needsEBReconfirmation,
+	moveEBToL1,
+	returnL1ToEB
+} from './propertiesEB';
 export { sortBinnacle } from './sort';
 export { mosRange } from './rangeValue';
 export { convertOperationEbFb, convertOperation } from './converterEb-Fb';
@@ -88,7 +100,8 @@ export {
 	isStage4Base,
 	isStage4ForBroadcast,
 	isStage3Or4ForBroadcast,
-	isWithinMaxAgeYears
+	isWithinMaxAgeYears,
+	isOtherContactType
 } from './contactBadge';
 export type { ContactBadgeInfo } from './contactBadge';
 export {

@@ -1,11 +1,12 @@
 import type { Binnacle, Contact, Property } from '$lib/types';
-import { getContactCreatedAtMs, normalizeStage } from './contactBadge';
+import { getContactCreatedAtMs, isOtherContactType, normalizeStage } from './contactBadge';
 import { tagToFeatures, tagToUbicacion } from './tagConverters';
 
 export interface PropertyMatchOptions {
 	synergyOnly?: boolean;
 	prioritizeInventory?: boolean;
 	excludeAlreadySent?: boolean;
+	includeNotPublished?: boolean;
 	binnacles?: Binnacle[];
 	maxResults?: number;
 }
@@ -665,7 +666,7 @@ function getContactAmenities(contact: Partial<Contact> | any): string[] {
 export function evaluatePropertyContactMatch(
 	property: Partial<Property> | any,
 	contact: Partial<Contact> | any,
-	options: { synergyOnly?: boolean; includeInactive?: boolean } = {}
+	options: { synergyOnly?: boolean; includeInactive?: boolean; includeNotPublished?: boolean } = {}
 ): MatchEvaluation {
 	const fail: MatchEvaluation = {
 		matched: false,
@@ -676,7 +677,12 @@ export function evaluatePropertyContactMatch(
 
 	if (!property || !contact) return fail;
 	if (!options.includeInactive && contact.isActive === false) return fail;
-	if (!isAvailableProperty(property)) return fail;
+	if (isOtherContactType(contact.typeContact || contact.contactType) || normalizeStage(contact.contactStage) === 'NA') {
+		return fail;
+	}
+	const statusKey = resolvePropertyStatusKey(property);
+	const allowedAsNotPublished = options.includeNotPublished && statusKey === 'not_published';
+	if (!allowedAsNotPublished && !isAvailableProperty(property)) return fail;
 	if (options.synergyOnly && !isSynergyProperty(property)) return fail;
 
 	// 1. Tipo de propiedad
@@ -812,7 +818,8 @@ export function matchPropertiesForContact(
 
 		const evalRes = evaluatePropertyContactMatch(property, contact, {
 			synergyOnly: options.synergyOnly,
-			includeInactive: true
+			includeInactive: true,
+			includeNotPublished: options.includeNotPublished
 		});
 
 		if (!evalRes.matched) continue;

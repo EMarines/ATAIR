@@ -8,6 +8,7 @@
   // import { firebase } from '$lib/stores/firebaseStores';
 
   let searchTerm = "";
+  let roleFilter: 'all' | 'leads' | 'owners' | 'agents' | 'other' = 'all';
   $systStatus = "";
   let selectedContact: Contact | null = null;
   let isLoading = false;
@@ -43,27 +44,44 @@
       return nameA.localeCompare(nameB);
     }) : [];
 
-  // Reactive statement para filtrar los contactos ordenados
-  $: contacts = searchTerm ? sortedContacts.filter((contact: Contact) => {
-    if (!contact) return false;
-    
-    // Verificación específica para el contacto problemático
-    // if (searchTerm.toLowerCase().includes('aabbcx') || searchTerm.toLowerCase().includes('zzzzz')) {
-    //   const isMatch = (contact.name?.toLowerCase() === 'aabbcx' || 
-    //                   contact.lastname?.toLowerCase() === 'zzzzz');
-    //   return isMatch;
-    // }
-    
+  // Reactive statement para filtrar por categoría y término de búsqueda
+  $: contacts = sortedContacts.filter((c: Contact) => {
+    if (!c) return false;
+    const badge = getContactBadgeInfo(c);
+
+    if (roleFilter === 'agents' && !badge.isAgent) return false;
+    if (roleFilter === 'owners' && !badge.isOwner) return false;
+    if (roleFilter === 'other' && !badge.isOther && badge.text !== 'NA') return false;
+    if (roleFilter === 'leads' && (badge.isAgent || badge.isOwner || badge.isOther || badge.text === 'NA')) return false;
+
+    if (!searchTerm.trim()) return true;
+
     const searchableText = [
-      contact.name || '',
-      contact.lastname || ''
+      c.name || '',
+      c.lastname || '',
+      c.operationalRole || '',
+      c.company || '',
+      c.inmobiliaria || '',
+      c.typeContact || '',
+      c.telephon || ''
     ].join(' ')
      .normalize("NFD")
      .replace(/[\u0300-\u036f]/g, "")
      .toLowerCase();
-    
-    return searchableText.includes(searchTerm.toLowerCase());
-  }) : sortedContacts;
+
+    const normTerm = searchTerm
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+
+    return searchableText.includes(normTerm);
+  });
+
+  $: otherCount = sortedContacts.filter((c) => {
+    const b = getContactBadgeInfo(c);
+    return Boolean(b.isOther || b.text === 'NA');
+  }).length;
 
     //  Seleccionar y navegar al contacto
     function seleContact(cont: Contact) {
@@ -169,6 +187,24 @@
             Alta de Contacto
           </Button>
           <Search bind:searchTerm on:input={searCont} on:keydown={()=>{}}/>
+        </div>
+
+        <div class="role-filter-bar">
+          <button type="button" class="role-chip" class:active={roleFilter === 'all'} on:click={() => (roleFilter = 'all')}>
+            Todos ({sortedContacts.length})
+          </button>
+          <button type="button" class="role-chip" class:active={roleFilter === 'leads'} on:click={() => (roleFilter = 'leads')}>
+            Leads / Clientes
+          </button>
+          <button type="button" class="role-chip" class:active={roleFilter === 'owners'} on:click={() => (roleFilter = 'owners')}>
+            Propietarios
+          </button>
+          <button type="button" class="role-chip" class:active={roleFilter === 'agents'} on:click={() => (roleFilter = 'agents')}>
+            Agentes / Sinergia
+          </button>
+          <button type="button" class="role-chip role-chip--other" class:active={roleFilter === 'other'} on:click={() => (roleFilter = 'other')}>
+            🗂️ Otros ({otherCount})
+          </button>
         </div>
       
         <div class="cards__container">
@@ -344,5 +380,43 @@
       height: auto;
       gap: 1rem;
     }
+  }
+
+  .role-filter-bar {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.45rem;
+    margin: 0.25rem 0 0.75rem;
+    padding: 0 1rem;
+  }
+
+  .role-chip {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+    border-radius: 999px;
+    padding: 0.32rem 0.8rem;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+
+  .role-chip:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+  }
+
+  .role-chip.active {
+    background: #6b21a8;
+    border-color: #9333ea;
+    color: #ffffff;
+    font-weight: 600;
+  }
+
+  .role-chip--other.active {
+    background: #475569;
+    border-color: #94a3b8;
   }
 </style>

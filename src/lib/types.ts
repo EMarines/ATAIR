@@ -23,6 +23,7 @@ export interface Contact {
   procedencia?: string;
   company?: string;
   inmobiliaria?: string;
+  operationalRole?: string;
   numBaths: string | number;
   numBeds: string | number;
   numParks: string | number;
@@ -172,10 +173,37 @@ export interface Property {
   title?: string,
   title_image_thumb?: string,
   updated_at?: string,
-  source?: 'easybroker' | 'synergy' | 'external' | 'direct' | string,
+  source?: 'easybroker' | 'easybroker_mls' | 'synergy' | 'external' | 'direct' | string,
   sourceName?: string,
   isOwn?: boolean,
+  // Campos específicos de L2 (propertiesEB) y enlace bidireccional L2 <-> L1
+  agencyName?: string,
+  agentName?: string,
+  agentPhone?: string,
+  ebUrl?: string,
+  ebPublishedText?: string,
+  ebPublishedAtMs?: number | null,
+  capturedAtMs?: number | null,
+  sharedCommissionPct?: number,
+  commissionNote?: string,
+  eb_status?: 'new' | 'requested' | 'in_l1' | string,
+  inL1?: boolean,
+  l1DocId?: string | null,
+  movedToL1AtMs?: number | null,
+  fromPropertiesEB?: boolean,
+  ebSourceDocId?: string | null,
+  movedFromEBAtMs?: number | null,
+  waRequestedAtMs?: number | null,
+  waReconfirmedAtMs?: number | null,
   [key: string]: any,
+}
+
+export interface EbColleague {
+  id: string;
+  agencyName: string;
+  agentName: string;
+  phone: string;
+  updatedAtMs: number;
 }
 
 export interface Binnacle {

@@ -3,10 +3,16 @@ import type { Contact } from '$lib/types';
 export interface ContactBadgeInfo {
 	isAgent: boolean;
 	isOwner?: boolean;
+	isOther?: boolean;
 	shape: 'circle' | 'square';
 	text: string;
 	color: string;
 	tooltip: string;
+}
+
+export function isOtherContactType(rawType: unknown): boolean {
+	const t = String(rawType || '').trim().toLowerCase();
+	return t === 'otro' || t === 'otros' || t.startsWith('otro ');
 }
 
 export const CANONICAL_STAGE_LABELS = {
@@ -75,7 +81,8 @@ export function toCanonicalStageLabel(
 			return reason === 'pausado' ? CANONICAL_STAGE_LABELS.PAU : CANONICAL_STAGE_LABELS.IN;
 		}
 		const norm = normalizeStage(c.contactStage);
-		if (norm === 'OW' || norm === 'A1' || norm === 'A2') return String(norm);
+		if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA') return String(norm);
+		if (isOtherContactType(c.typeContact || c.contactType)) return 'NA';
 		if (norm === 'PAU') return CANONICAL_STAGE_LABELS.PAU;
 		if (norm === 'IN') return CANONICAL_STAGE_LABELS.IN;
 		if (norm === 1 || norm === 2 || norm === 3 || norm === 4 || norm === 5 || norm === 6) {
@@ -85,7 +92,7 @@ export function toCanonicalStageLabel(
 	}
 
 	const norm = normalizeStage(contactOrStage);
-	if (norm === 'OW' || norm === 'A1' || norm === 'A2') return String(norm);
+	if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA') return String(norm);
 	if (norm === 'PAU') return CANONICAL_STAGE_LABELS.PAU;
 	if (norm === 'IN') return CANONICAL_STAGE_LABELS.IN;
 	if (norm === 1 || norm === 2 || norm === 3 || norm === 4 || norm === 5 || norm === 6) {
@@ -142,6 +149,22 @@ export function getContactBadgeInfo(cont: Contact | null | undefined): ContactBa
 		type.includes('colaborador') ||
 		type.includes('asesor')
 	);
+
+	// Contactos operativos tipo "Otro" (Valuador, Broker bancario, Notaría, Tramitador, etc.) sin etapa
+	const isOther = !isExplicitAgentType && (isOtherContactType(type) || rawStageUpper === 'NA');
+	if (isOther) {
+		const role = String(cont.operationalRole || '').trim();
+		const comp = String(cont.company || cont.inmobiliaria || '').trim();
+		const extra = [role, comp].filter(Boolean).join(' · ');
+		return {
+			isAgent: false,
+			isOther: true,
+			shape: 'square',
+			text: 'NA',
+			color: '#64748b',
+			tooltip: extra ? `Otro · ${extra} (Sin etapa)` : 'Otro · Sin etapa asignada (NA)'
+		};
+	}
 
 	// Propietarios (Vendedor, Propietario, Arrendador) no pertenecen a ninguna etapa del embudo
 	const isOwner = !isExplicitAgentType && (
@@ -250,7 +273,7 @@ export function getContactBadgeInfo(cont: Contact | null | undefined): ContactBa
 		return { isAgent: false, shape: 'circle', text: 'IN', color: '#334155', tooltip: 'Etapa 8 · Inactivo' };
 	}
 	if (normalizedStage === 'NA') {
-		return { isAgent: false, shape: 'circle', text: 'NA', color: '#808080', tooltip: 'Sin etapa asignada' };
+		return { isAgent: false, isOther: true, shape: 'square', text: 'NA', color: '#64748b', tooltip: 'Sin etapa asignada (NA)' };
 	}
 	switch (normalizedStage) {
 		case 2:
@@ -274,7 +297,7 @@ function isEligibleLeadBase(cont: Contact | null | undefined): ContactBadgeInfo 
 
 	const raw = cont as any;
 	const type = String(cont.typeContact || cont.contactType || raw.tipo || '').toLowerCase();
-	if (type.includes('vendedor') || type.includes('propietario') || type.includes('arrendador')) {
+	if (type.includes('vendedor') || type.includes('propietario') || type.includes('arrendador') || isOtherContactType(type)) {
 		return null;
 	}
 
@@ -282,7 +305,7 @@ function isEligibleLeadBase(cont: Contact | null | undefined): ContactBadgeInfo 
 	if (cleanPhone.length < 10) return null;
 
 	const badge = getContactBadgeInfo(cont);
-	if (badge.isAgent || badge.isOwner || badge.text === 'OW') return null;
+	if (badge.isAgent || badge.isOwner || badge.isOther || badge.text === 'OW' || badge.text === 'NA') return null;
 
 	return badge;
 }

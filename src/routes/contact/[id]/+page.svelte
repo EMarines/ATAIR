@@ -19,6 +19,8 @@
 	import {
 		contactsStore,
 		propertiesStore,
+		propertiesEBStore,
+		ebColleaguesStore,
 		systStatus,
 		binnaclesStore,
 		property as propertyStore
@@ -26,6 +28,8 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { AddToSchedule, CardBinnacle, CardProperty, Search } from '$components';
 	import AddContact from '$lib/components/AddContact.svelte';
+	import EbColleaguePhoneModal from '$lib/components/EbColleaguePhoneModal.svelte';
+	import { notifications } from '$lib/stores/notificationStore';
 	import {
 		formatDate,
 		toComaSep,
@@ -39,8 +43,18 @@
 		getContactBadgeInfo,
 		isPausedProperty,
 		isS3Property,
-		wasPropertySentToContact
+		wasPropertySentToContact,
+		isOtherContactType
 	} from '$lib/functions';
+	import { resolvePropertyStatusKey } from '$lib/functions/propertyMatching';
+	import {
+		getPropertyEBAgeDays,
+		moveEBToL1,
+		needsEBReconfirmation,
+		resolveColleaguePhone,
+		returnL1ToEB,
+		sendColleagueWhatsApp
+	} from '$lib/functions/propertiesEB';
 	import { empresa } from '$lib/config/empresa';
 
 	export let data;
@@ -159,12 +173,41 @@
 	// Nuevas variables para manejar las propiedades enviadas y por enviar
 	let alreadySentProperties: Property[] = [];
 	let recommendedProperties: Property[] = [];
+	let activeContactList: 'L1' | 'L2' = 'L1';
+	let includeNotPublishedL1 = true;
+	let ebDatePreset: 'all' | '2d' | '7d' | 'over30' = 'all';
+	let reconfirmDays = 30;
+	let busyEbId = '';
+	let phoneModalOpen = false;
+	let phoneModalProp: Property | null = null;
+	let phoneModalMode: 'wa1' | 'wa2' = 'wa1';
 
 	$: tel = contact?.telephon;
 	$: faltanProp = propCheck.length;
 	$: properties = $propertiesStore;
+	$: propertiesEB = $propertiesEBStore;
 	$: binnacles = $binnaclesStore;
 	$: property = $propertyStore;
+
+	$: recommendedEBProperties = (() => {
+		if (!contact) return [];
+		const baseList =
+			$systStatus === 'sendProp' && searchTerm.trim().length > 0
+				? propertiesEB.filter((p) => {
+						const loc = typeof p.location === 'string' ? p.location : p.location?.name || '';
+						const hay = `${p.public_id || ''} ${p.title || ''} ${loc} ${p.agencyName || ''} ${p.agentName || ''}`.toLowerCase();
+						return hay.includes(searchTerm.trim().toLowerCase());
+					})
+				: findPropertiesForContact(contact, propertiesEB, { includeNotPublished: true });
+
+		return baseList.filter((prop) => {
+			const ageDays = getPropertyEBAgeDays(prop);
+			if (ebDatePreset === '2d') return ageDays !== null && ageDays <= 2;
+			if (ebDatePreset === '7d') return ageDays !== null && ageDays <= 7;
+			if (ebDatePreset === 'over30') return needsEBReconfirmation(prop, reconfirmDays);
+			return true;
+		});
+	})();
 	$: isOwnerContact = Boolean(
 		!(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('agente') &&
 		!(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('constructor') &&
@@ -182,8 +225,14 @@
 			(getContactProcedencia(contact) && getContactProcedencia(contact).startsWith('S'))
 		))
 	);
+	$: isOtherContact = Boolean(
+		!isAgentContact &&
+		!isOwnerContact &&
+		(isOtherContactType(contact?.typeContact || contact?.contactType) ||
+			String(contact?.contactStage || '').trim().toUpperCase() === 'NA')
+	);
 	$: isArrendatarioContact = Boolean(
-		!isAgentContact && !isOwnerContact && (
+		!isAgentContact && !isOwnerContact && !isOtherContact && (
 			(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('arrendatario') ||
 			(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('inquilino') ||
 			(contact as any)?.tipoOperacion === 'Renta' ||
@@ -398,8 +447,10 @@
 
 	// Muestra las propiedades que le podrían intesar
 	function filtProp() {
-		// Obtener todas las propiedades recomendadas para este contacto
-		propToRender = findPropertiesForContact(contact);
+		// Obtener todas las propiedades recomendadas para este contacto (incluyendo No publicadas de L1 si el toggle está activo)
+		propToRender = findPropertiesForContact(contact, properties, {
+			includeNotPublished: includeNotPublishedL1
+		});
 
 		// Filtrar las propiedades que ya fueron enviadas (bitácora + sendedProperties)
 		alreadySentProperties = properties.filter((prop) =>
@@ -416,6 +467,73 @@
 
 		showProp = true;
 		layOut = 'sendProps';
+	}
+
+	async function handleContactColleagueWA(prop: Property, mode: 'wa1' | 'wa2') {
+		const savedPhone = resolveColleaguePhone(prop, $ebColleaguesStore);
+		if (!savedPhone) {
+			phoneModalProp = prop;
+			phoneModalMode = mode;
+			phoneModalOpen = true;
+			return;
+		}
+		try {
+			await sendColleagueWhatsApp(prop, mode, savedPhone);
+			notifications.success(
+				mode === 'wa1'
+					? `📲 WhatsApp de autorización abierto (${prop.agencyName || 'colega'}).`
+					: `📲 WhatsApp de reconfirmación (> ${reconfirmDays}d) abierto.`,
+				4500
+			);
+		} catch (err: any) {
+			notifications.error(err?.message || 'Error al abrir WhatsApp.', 5000);
+		}
+	}
+
+	async function handleMoveContactEBToL1(prop: Property) {
+		const id = String(prop.public_id || prop.id || '');
+		if (!id || busyEbId) return;
+		busyEbId = id;
+		try {
+			await moveEBToL1(prop);
+			includeNotPublishedL1 = true;
+			notifications.success(
+				`✅ ${id} pasó a L1 (No publicada). Cambia a L1 para enviársela 1 a 1 a ${contact.name}.`,
+				5500
+			);
+			setTimeout(() => {
+				if (layOut === 'sendProps') filtProp();
+				else if (layOut === 'sendProp') searProp();
+			}, 250);
+		} catch (err: any) {
+			notifications.error(err?.message || 'No se pudo pasar a L1.', 5000);
+		} finally {
+			busyEbId = '';
+		}
+	}
+
+	async function handleReturnContactL1ToEB(prop: Property) {
+		const id = String(prop.public_id || prop.id || '');
+		if (!id || busyEbId) return;
+		busyEbId = id;
+		try {
+			await returnL1ToEB(prop);
+			notifications.info(`↩️ ${id} regresó de L1 a L2.`, 4500);
+			setTimeout(() => {
+				if (layOut === 'sendProps') filtProp();
+				else if (layOut === 'sendProp') searProp();
+			}, 250);
+		} catch (err: any) {
+			notifications.error(err?.message || 'No se pudo regresar a L2.', 5000);
+		} finally {
+			busyEbId = '';
+		}
+	}
+
+	function formatShortEbDate(ms: unknown): string {
+		const n = Number(ms || 0);
+		if (!n) return '';
+		return new Date(n).toLocaleDateString('es-MX', { day: '2-digit', month: 'short' });
 	}
 
 	// Mostrar Schedule
@@ -458,9 +576,10 @@
 					' ' +
 					propety.location
 				).toLowerCase();
-				// No incluir propiedades pausadas ni las que ya fueron enviadas
+				const statusKey = resolvePropertyStatusKey(propety);
+				const allowedStatus = !isPausedProperty(propety) || (includeNotPublishedL1 && statusKey === 'not_published');
 				return (
-					!isPausedProperty(propety) &&
+					allowedStatus &&
 					contInfo.includes(searchTerm.toLowerCase()) &&
 					!sentPropertyIds.includes(propety.public_id)
 				);
@@ -1035,9 +1154,16 @@
 					</div>
 				{/if}
 
-				{#if getCleanContactNotes(contact) || (isAgentContact && (contact.company || contact.inmobiliaria))}
+				{#if getCleanContactNotes(contact) || ((isAgentContact || isOtherContact) && (contact.company || contact.inmobiliaria || contact.operationalRole))}
 					<div class="notes">
-						<span>{isAgentContact ? 'Empresa:' : 'Notas:'} {getCleanContactNotes(contact) || contact.company || contact.inmobiliaria}</span>
+						{#if isOtherContact}
+							<span>
+								🗂️ {[contact.operationalRole || 'Otro (Operativo)', contact.company || contact.inmobiliaria].filter(Boolean).join(' · ')}
+								{getCleanContactNotes(contact) ? ` — ${getCleanContactNotes(contact)}` : ''}
+							</span>
+						{:else}
+							<span>{isAgentContact ? 'Empresa:' : 'Notas:'} {getCleanContactNotes(contact) || contact.company || contact.inmobiliaria}</span>
+						{/if}
 					</div>
 				{/if}
 
@@ -1136,7 +1262,7 @@
 					</div>
 
 					<div class="icon__title">
-						{#if contact.isActive !== false && !isAgentContact}
+						{#if contact.isActive !== false && !isAgentContact && !isOtherContact}
 							<button
 								type="button"
 								class="status-btn status-btn--pause"
@@ -1219,11 +1345,58 @@
 	<!-- Tarjeta para propiedad -->
 	{#if layOut === 'sendProps' || layOut === 'sendProp'}
 		<div class="property-section-container">
+			<div class="contact-list-switch-bar">
+				<div class="list-switch" role="tablist" aria-label="Cambiar entre L1 y L2">
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeContactList === 'L1'}
+						class="list-switch-btn"
+						class:active={activeContactList === 'L1'}
+						on:click={() => (activeContactList = 'L1')}
+					>
+						L1 · Mis Propiedades ({recommendedProperties.length})
+					</button>
+					<button
+						type="button"
+						role="tab"
+						aria-selected={activeContactList === 'L2'}
+						class="list-switch-btn list-switch-btn--eb"
+						class:active={activeContactList === 'L2'}
+						on:click={() => (activeContactList = 'L2')}
+					>
+						L2 · Bolsa EB ({recommendedEBProperties.length})
+					</button>
+				</div>
+
+				{#if activeContactList === 'L1'}
+					<label class="l1-priv-toggle">
+						<input
+							type="checkbox"
+							bind:checked={includeNotPublishedL1}
+							on:change={() => {
+								if (layOut === 'sendProps') filtProp();
+								else if (layOut === 'sendProp') searProp();
+							}}
+						/>
+						<span>Incluir No publicadas (L1 privadas para envío 1 a 1)</span>
+					</label>
+				{:else}
+					<div class="eb-date-presets">
+						<button type="button" class="eb-mini-chip" class:active={ebDatePreset === 'all'} on:click={() => (ebDatePreset = 'all')}>Todas</button>
+						<button type="button" class="eb-mini-chip" class:active={ebDatePreset === '2d'} on:click={() => (ebDatePreset = '2d')}>2 días</button>
+						<button type="button" class="eb-mini-chip" class:active={ebDatePreset === '7d'} on:click={() => (ebDatePreset = '7d')}>7 días</button>
+						<button type="button" class="eb-mini-chip" class:active={ebDatePreset === 'over30'} on:click={() => (ebDatePreset = 'over30')}>+{reconfirmDays}d</button>
+					</div>
+				{/if}
+			</div>
+
+			{#if activeContactList === 'L1'}
 			<div class="properties-columns">
 				<div class="properties-column">
 					<div class="title__props">
 						<h2 class="title sub">
-							{$systStatus === 'sendProp' ? 'Resultados de búsqueda' : 'Propiedades Recomendadas'}
+							{$systStatus === 'sendProp' ? 'Resultados de búsqueda (L1)' : 'Propiedades Recomendadas (L1)'}
 							({recommendedProperties.length})
 						</h2>
 					</div>
@@ -1231,9 +1404,9 @@
 					{#if recommendedProperties.length === 0}
 						<div class="no-results">
 							<p>
-								No se encontraron propiedades {$systStatus === 'sendProp'
+								No se encontraron propiedades en L1 {$systStatus === 'sendProp'
 									? 'con ese criterio de búsqueda'
-									: 'para recomendar'}.
+									: 'para recomendar'}. Prueba cambiar a <strong>L2 · Bolsa EB</strong> arriba.
 							</p>
 						</div>
 					{:else}
@@ -1248,16 +1421,31 @@
 
 						<div class="cards__container">
 							{#each recommendedProperties as property}
-								<div class="select__prop">
-									<input
-										type="checkbox"
-										value={property}
-										name={property.public_id}
-										class="form__propCheck"
-										bind:group={propCheck}
-										on:click={sendPropF}
-									/>
-									<CardProperty {property} />
+								<div class="select__prop-wrap">
+									<div class="select__prop">
+										<input
+											type="checkbox"
+											value={property}
+											name={property.public_id}
+											class="form__propCheck"
+											bind:group={propCheck}
+											on:click={sendPropF}
+										/>
+										<CardProperty {property} />
+									</div>
+									{#if property.fromPropertiesEB}
+										<div class="eb-card-footer">
+											<span class="eb-card-meta">🏢 {property.agencyName || 'Bolsa EB'}</span>
+											<button
+												type="button"
+												class="eb-act-btn eb-act-return"
+												disabled={busyEbId === (property.public_id || property.id)}
+												on:click={() => handleReturnContactL1ToEB(property)}
+											>
+												↩️ Regresar a L2
+											</button>
+										</div>
+									{/if}
 								</div>
 							{/each}
 						</div>
@@ -1284,9 +1472,94 @@
 					{/if}
 				</div>
 			</div>
+			{:else}
+			<div class="properties-column">
+				<div class="title__props">
+					<h2 class="title sub">
+						L2 · Coincidencias en Bolsa EB ({recommendedEBProperties.length})
+					</h2>
+					<p class="l2-rule-note">
+						Solo se envían propiedades al lead desde L1. Aquí pide autorización al compañero y pásala a L1 como No publicada.
+					</p>
+				</div>
+
+				{#if recommendedEBProperties.length === 0}
+					<div class="no-results">
+						<p>No se encontraron coincidencias en L2 (Bolsa EB) para este contacto.</p>
+					</div>
+				{:else}
+					<div class="cards__container">
+						{#each recommendedEBProperties as property (property.public_id || property.id)}
+							{@const needsReconf = needsEBReconfirmation(property, reconfirmDays)}
+							<div class="select__prop-wrap">
+								<div class="select__prop" on:click={() => goto(`/property/${encodeURIComponent(property.public_id || property.id || '')}`)} on:keydown={(e) => e.key === 'Enter' && goto(`/property/${encodeURIComponent(property.public_id || property.id || '')}`)} role="button" tabindex="0">
+									<CardProperty {property} showEbBadges={true} {reconfirmDays} />
+								</div>
+								<div class="eb-card-footer">
+									<div class="eb-card-meta-row">
+										<span class="eb-card-meta">
+											🏢 {property.agencyName || 'Inmobiliaria EB'}{property.agentName ? ` · ${property.agentName}` : ''}
+										</span>
+										{#if property.ebPublishedText}
+											<span class="eb-card-date">{property.ebPublishedText}</span>
+										{/if}
+									</div>
+									<div class="eb-card-actions">
+										<button
+											type="button"
+											class="eb-act-btn eb-act-wa"
+											on:click={() => handleContactColleagueWA(property, 'wa1')}
+										>
+											<i class="fa-brands fa-whatsapp"></i>
+											{property.waRequestedAtMs ? `WA1 (${formatShortEbDate(property.waRequestedAtMs)})` : 'WA 1'}
+										</button>
+										{#if needsReconf || property.waRequestedAtMs}
+											<button
+												type="button"
+												class="eb-act-btn"
+												class:eb-act-warn={needsReconf}
+												on:click={() => handleContactColleagueWA(property, 'wa2')}
+											>
+												WA 2
+											</button>
+										{/if}
+										{#if property.inL1}
+											<button
+												type="button"
+												class="eb-act-btn eb-act-return"
+												disabled={busyEbId === (property.public_id || property.id)}
+												on:click={() => handleReturnContactL1ToEB(property)}
+											>
+												↩️ Regresar L2
+											</button>
+										{:else}
+											<button
+												type="button"
+												class="eb-act-btn eb-act-l1"
+												disabled={busyEbId === (property.public_id || property.id)}
+												on:click={() => handleMoveContactEBToL1(property)}
+											>
+												➡️ Pasar a L1
+											</button>
+										{/if}
+									</div>
+								</div>
+							</div>
+						{/each}
+					</div>
+				{/if}
+			</div>
+			{/if}
 		</div>
 	{/if}
 </div>
+
+<EbColleaguePhoneModal
+	open={phoneModalOpen}
+	property={phoneModalProp}
+	mode={phoneModalMode}
+	onClose={() => (phoneModalOpen = false)}
+/>
 
 <style>
 	.mainContainer {
@@ -2005,5 +2278,169 @@
 			width: 100%; /* Cambia de 30% a 100% */
 			justify-content: space-around; /* Mejor distribución en móvil */
 		}
+	}
+
+	.contact-list-switch-bar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		margin-bottom: 1rem;
+		padding: 0.65rem 0.9rem;
+		background: rgba(15, 23, 42, 0.7);
+		border: 1px solid rgba(148, 163, 184, 0.25);
+		border-radius: 10px;
+	}
+
+	.list-switch {
+		display: inline-flex;
+		background: rgba(15, 23, 42, 0.9);
+		border: 1px solid rgba(148, 163, 184, 0.3);
+		border-radius: 999px;
+		padding: 3px;
+		gap: 4px;
+	}
+
+	.list-switch-btn {
+		border: none;
+		background: transparent;
+		color: #cbd5e1;
+		padding: 0.38rem 0.85rem;
+		border-radius: 999px;
+		font-size: 0.84rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.list-switch-btn.active {
+		background: #6b21a8;
+		color: #ffffff;
+	}
+
+	.list-switch-btn--eb.active {
+		background: #0284c7;
+		color: #ffffff;
+	}
+
+	.l1-priv-toggle {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		font-size: 0.82rem;
+		color: #cbd5e1;
+		cursor: pointer;
+	}
+
+	.eb-date-presets {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+
+	.eb-mini-chip {
+		background: rgba(255, 255, 255, 0.08);
+		border: 1px solid rgba(255, 255, 255, 0.16);
+		color: #cbd5e1;
+		border-radius: 8px;
+		padding: 0.25rem 0.6rem;
+		font-size: 0.78rem;
+		cursor: pointer;
+	}
+
+	.eb-mini-chip.active {
+		background: #0284c7;
+		border-color: #38bdf8;
+		color: #ffffff;
+		font-weight: 600;
+	}
+
+	.l2-rule-note {
+		margin: 0.25rem 0 0;
+		font-size: 0.82rem;
+		color: #94a3b8;
+	}
+
+	.select__prop-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+
+	.eb-card-footer {
+		background: rgba(15, 23, 42, 0.85);
+		border: 1px solid rgba(148, 163, 184, 0.2);
+		border-radius: 8px;
+		padding: 0.45rem 0.5rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
+
+	.eb-card-meta-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.35rem;
+	}
+
+	.eb-card-meta {
+		font-size: 0.73rem;
+		color: #cbd5e1;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+
+	.eb-card-date {
+		font-size: 0.68rem;
+		color: #94a3b8;
+		white-space: nowrap;
+	}
+
+	.eb-card-actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+	}
+
+	.eb-act-btn {
+		flex: 1 1 auto;
+		border: 1px solid rgba(148, 163, 184, 0.25);
+		background: rgba(30, 41, 59, 0.9);
+		color: #e2e8f0;
+		border-radius: 6px;
+		padding: 0.28rem 0.45rem;
+		font-size: 0.72rem;
+		font-weight: 600;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+	}
+
+	.eb-act-wa {
+		background: rgba(22, 163, 74, 0.22);
+		border-color: rgba(34, 197, 94, 0.45);
+		color: #86efac;
+	}
+
+	.eb-act-warn {
+		background: rgba(234, 88, 12, 0.25);
+		border-color: rgba(251, 146, 60, 0.55);
+		color: #fed7aa;
+	}
+
+	.eb-act-l1 {
+		background: rgba(2, 132, 199, 0.25);
+		border-color: rgba(56, 189, 248, 0.5);
+		color: #bae6fd;
+	}
+
+	.eb-act-return {
+		background: rgba(217, 119, 6, 0.22);
+		border-color: rgba(251, 191, 36, 0.45);
+		color: #fde68a;
 	}
 </style>

@@ -27,6 +27,29 @@ rules_version = '2';
 //   - updatedAt: number | timestamp (optional, > 0 if number)
 //
 // ===============================================================
+// Assumed Data Model (Documented for /propertiesEB/{propertyId} & /eb_colleagues/{colleagueId})
+// ===============================================================
+//
+// Collection: propertiesEB/{propertyId}
+// Document ID: EasyBroker property ID (e.g. EB-XXXXX)
+// Purpose: EasyBroker L2 radar properties synced via Playwright extractor (batch.set merge: true)
+//          and patched partially via ATAIR UI (updateDoc).
+// Common Fields (non-exhaustive; partial updates & serverTimestamp() supported):
+//   - inL1: bool (optional) - whether property is already promoted/present in L1 (/properties)
+//   - waRequestedAtMs: number (optional) - epoch ms when WhatsApp info was requested
+//   - waReconfirmedAtMs: number (optional) - epoch ms when WhatsApp availability was reconfirmed
+//   - agentPhone: string (optional) - colleague WhatsApp/phone number
+//   - updatedAt / createdAt / scrapedAt: timestamp | number (optional, supports serverTimestamp())
+//
+// Collection: eb_colleagues/{colleagueId}
+// Document ID: Normalized agency/agent key
+// Purpose: Persistent directory of colleague phone numbers reused across L2 EB radar properties.
+// Common Fields:
+//   - phone / agentPhone: string (optional) - saved colleague phone number
+//   - agency / agentName: string (optional) - colleague metadata
+//   - updatedAt: timestamp | number (optional, supports serverTimestamp())
+//
+// ===============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -124,6 +147,22 @@ service cloud.firestore {
 
     // 🏠 Propiedades: Lectura pública (catálogo) y actualización
     match /properties/{propertyId} {
+      allow read, write: if true;
+    }
+
+    // 📡 Radar EasyBroker L2 (propertiesEB):
+    // Lectura y escritura abierta (consistente con /properties y /contacts) para permitir
+    // sincronización desde el extractor externo Playwright (batch.set con merge: true),
+    // scripts serverless y parches parciales updateDoc (inL1, waRequestedAtMs, waReconfirmedAtMs,
+    // agentPhone, serverTimestamp) desde clientes ATAIR.
+    match /propertiesEB/{propertyId} {
+      allow read, write: if true;
+    }
+
+    // 🤝 Directorio de Colegas EasyBroker (eb_colleagues):
+    // Lectura y escritura abierta para reutilizar teléfonos de colegas (clave normalizada
+    // inmobiliaria/asesor) entre propiedades L2 desde ATAIR y scripts de extracción.
+    match /eb_colleagues/{colleagueId} {
       allow read, write: if true;
     }
 

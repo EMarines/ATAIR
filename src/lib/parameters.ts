@@ -94,6 +94,16 @@ export const typeContacts = [
     "Otro"
 ];
 
+export const operationalContactRoles = [
+    "Valuador",
+    "Broker bancario",
+    "Notaría / Licenciado",
+    "Tramitador Infonavit",
+    "Tramitador Fovissste",
+    "Gestor / Perito",
+    "Otro"
+];
+
 export const modeContact = [
     "Lona en Propiedad",
     "Llamada",

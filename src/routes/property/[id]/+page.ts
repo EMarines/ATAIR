@@ -43,26 +43,30 @@ export const load: PageLoad = async ({ params }) => {
         }
     }
 
-    // 3. Fallback: Check easybroker_properties collection if it exists
-    try {
-        const ebDocRef = doc(db, 'easybroker_properties', id);
-        const ebDocSnap = await getDoc(ebDocRef);
-        if (ebDocSnap.exists()) {
-            return {
-                property: normalizeProperty(ebDocSnap.data(), ebDocSnap.id)
-            };
-        }
+    // 3. Fallback: Check propertiesEB (L2) and legacy easybroker_properties collections
+    for (const colName of ['propertiesEB', 'easybroker_properties']) {
+        try {
+            const ebDocRef = doc(db, colName, id);
+            const ebDocSnap = await getDoc(ebDocRef);
+            if (ebDocSnap.exists()) {
+                return {
+                    property: normalizeProperty(ebDocSnap.data(), ebDocSnap.id),
+                    collectionSource: colName
+                };
+            }
 
-        const ebQuery = query(collection(db, 'easybroker_properties'), where('public_id', '==', id), limit(1));
-        const ebSnap = await getDocs(ebQuery);
-        if (!ebSnap.empty) {
-            const foundEbDoc = ebSnap.docs[0];
-            return {
-                property: normalizeProperty(foundEbDoc.data(), foundEbDoc.id)
-            };
+            const ebQuery = query(collection(db, colName), where('public_id', '==', id), limit(1));
+            const ebSnap = await getDocs(ebQuery);
+            if (!ebSnap.empty) {
+                const foundEbDoc = ebSnap.docs[0];
+                return {
+                    property: normalizeProperty(foundEbDoc.data(), foundEbDoc.id),
+                    collectionSource: colName
+                };
+            }
+        } catch (e) {
+            console.warn(`Fallback ${colName} check failed:`, e);
         }
-    } catch (e) {
-        console.warn('Fallback easybroker_properties check failed:', e);
     }
 
     throw error(404, `Propiedad no encontrada (${id})`);
