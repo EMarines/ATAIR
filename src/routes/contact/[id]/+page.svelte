@@ -146,9 +146,7 @@
 			});
 
 			contact = { ...contact, ...patch };
-			contactsStore.update((list) =>
-				list.map((c) => (c.id === contact.id ? { ...c, ...patch } : c))
-			);
+			contactsStore.patchLocal(contact.id, patch);
 		} catch (err) {
 			console.error('Error actualizando estado del contacto:', err);
 			alert('No se pudo actualizar el estado del contacto.');
@@ -1157,9 +1155,10 @@
 				{#if getCleanContactNotes(contact) || ((isAgentContact || isOtherContact) && (contact.company || contact.inmobiliaria || contact.operationalRole))}
 					<div class="notes">
 						{#if isOtherContact}
+							{@const cleanNotes = getCleanContactNotes(contact)}
+							{@const otherMeta = [contact.operationalRole, contact.company || contact.inmobiliaria].filter(Boolean).join(' · ')}
 							<span>
-								🗂️ {[contact.operationalRole || 'Otro (Operativo)', contact.company || contact.inmobiliaria].filter(Boolean).join(' · ')}
-								{getCleanContactNotes(contact) ? ` — ${getCleanContactNotes(contact)}` : ''}
+								🗂️ {otherMeta}{otherMeta && cleanNotes && cleanNotes.toLowerCase() !== String(contact.operationalRole || '').trim().toLowerCase() ? ` — ${cleanNotes}` : (!otherMeta ? cleanNotes : '')}
 							</span>
 						{:else}
 							<span>{isAgentContact ? 'Empresa:' : 'Notas:'} {getCleanContactNotes(contact) || contact.company || contact.inmobiliaria}</span>

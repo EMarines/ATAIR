@@ -209,9 +209,11 @@ export interface EbColleague {
 export interface Binnacle {
   id?: string;
   date: number;
+  createdAt?: number | string | { toMillis?: () => number; seconds?: number };
   action?: string;
   comment?: string;
   to?: string;
+  contactId?: string;
   direction?: 'inbound' | 'outbound';
   channel?: string;
   messageType?: string;

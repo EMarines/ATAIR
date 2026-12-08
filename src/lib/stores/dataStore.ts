@@ -107,6 +107,11 @@ function createContactsStore() {
     return {
         subscribe,
         set,
+        patchLocal: (id: string, patch: Partial<Contact>) => {
+            update((contacts: Contact[]) =>
+                contacts.map((c) => (c.id === id ? { ...c, ...patch } : c))
+            );
+        },
         add: async (contactData: Contact): Promise<{ success: boolean; id?: string; error?: unknown }> => {
             try {
                 // Verificar si el contacto ya tiene un ID válido
