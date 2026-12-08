@@ -18,6 +18,7 @@
 	} from '$lib/functions/propertyMatching';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
+	import { isE4ContactSaturated } from '$lib/functions/copilotoPlanner';
 	import { contactsStore, binnaclesStore, propertiesStore, ebColleaguesStore, systStatus } from '$lib/stores/dataStore';
 	import { whatsappBroadcastStore } from '$lib/stores/whatsappBroadcastStore';
 	import { notifications } from '$lib/stores/notificationStore';
@@ -112,6 +113,7 @@
 	let contToRender: Contact[] = [];
 	let excludedOtherStagesCount = 0;
 	let excludedTooOldCount = 0;
+	let excludedSaturatedE4Count = 0;
 	let msgToShow = '';
 	let poroShowTo: string[] = ['Posobles_Interesados', 'Por_Enviar', 'Ya_Se_Envió'];
 	let showBtn = false;
@@ -218,11 +220,24 @@
 		resetSelection: boolean = false
 	) {
 		showBtn = true;
+		const binnaclesByContact = new Map<string, Binnacle[]>();
+		for (const b of allBinnacles || []) {
+			const toId = String(b?.to || '').trim();
+			if (!toId) continue;
+			const arr = binnaclesByContact.get(toId);
+			if (arr) arr.push(b);
+			else binnaclesByContact.set(toId, [b]);
+		}
+
 		const allMatches = findContactsForProperty(prop, allContacts);
 		const stage4Matches = allMatches.filter(isStage4Base);
-		contInterest = stage4Matches.filter(isStage4ForBroadcast);
+		const ageEligibleE4 = stage4Matches.filter(isStage4ForBroadcast);
+		contInterest = ageEligibleE4.filter(
+			(c) => !isE4ContactSaturated(c, binnaclesByContact.get(String(c.id || '').trim()) || [])
+		);
 		excludedOtherStagesCount = Math.max(0, allMatches.length - stage4Matches.length);
-		excludedTooOldCount = Math.max(0, stage4Matches.length - contInterest.length);
+		excludedTooOldCount = Math.max(0, stage4Matches.length - ageEligibleE4.length);
+		excludedSaturatedE4Count = Math.max(0, ageEligibleE4.length - contInterest.length);
 
 		const sentContactIds = getSentContactIdsForProperty(prop, allContacts, allBinnacles);
 
@@ -1490,6 +1505,14 @@
 									title="Contactos en E4 con más de 2 años desde su fecha de alta omitidos automáticamente"
 								>
 									{excludedTooOldCount} con +2 años omitidos
+								</span>
+							{/if}
+							{#if excludedSaturatedE4Count > 0}
+								<span
+									class="waba-excluded-badge"
+									title="Contactos E4 con 3+ rondas de envío sin respuesta en espera de llamada de recalibración o cierre (candado anti-saturación #624)"
+								>
+									🛑 {excludedSaturatedE4Count} saturados (3+ s/r) omitidos
 								</span>
 							{/if}
 						</div>

@@ -3,12 +3,14 @@ import {
 	COLD_OVER2Y_STEP2_WAIT_DAYS,
 	E1_E2_MAX_MS,
 	E4_MAX_UNANSWERED_SEND_ROUNDS,
+	E4_POST_CHECKIN_INACTIVE_DAYS,
 	POST_STEP2_INACTIVE_DAYS,
 	UNANSWERED_TOUCH_DAYS_TO_INACTIVE,
 	evaluateColdReactivationState,
 	formatPropertyTypePhrase,
 	type CopilotoCandidate,
 	type CopilotoColdStep,
+	type CopilotoE4SaturationStep,
 	type CopilotoInactiveTrigger,
 	type CopilotoStage
 } from './copilotoPlanner';
@@ -69,6 +71,8 @@ export interface CopilotoAnalyzedCard {
 	repliedToStep1?: boolean;
 	daysSinceLastTouch?: number | null;
 	isE4SaturationCheckIn?: boolean;
+	e4SaturationStep?: CopilotoE4SaturationStep;
+	daysSinceE4CheckIn?: number | null;
 	isPausedCheckIn?: boolean;
 	pausedReactivateAt?: number | null;
 }
@@ -326,16 +330,26 @@ function ensureRequiredLinksInDraft(
 	candidate: CopilotoCandidate,
 	summary?: BinnacleSummary
 ): string {
-	// Regla #642/#643: tarjetas de depuración a Inactivo (IN) NO llevan mensaje de WhatsApp
-	if (summary?.coldStep === 'post_step2_inactive') {
+	// Regla #642/#643 y E4 +6d: tarjetas de depuración a Inactivo (IN) NO llevan mensaje de WhatsApp
+	if (
+		summary?.coldStep === 'post_step2_inactive' ||
+		candidate.e4SaturationStep === 'post_checkin_inactive'
+	) {
 		return '';
 	}
 
 	let text = String(draft || '').trim();
 	const effectiveBuscarUrl = getEffectiveBuscarUrl(candidate);
 
-	// Regla #624: chequeo anti-saturación E4 es un mensaje breve sin links
+	// Regla #624: recalibración E4 no lleva links de propiedades; en llamada de recalibración conserva /buscar
 	if (candidate.stage === 'E4' && candidate.isE4SaturationCheckIn) {
+		if (
+			candidate.e4SaturationStep === 'recalibration_call' &&
+			effectiveBuscarUrl &&
+			!text.includes(effectiveBuscarUrl)
+		) {
+			text = `${text}\n\n${effectiveBuscarUrl}`.trim();
+		}
 		return text;
 	}
 
@@ -773,27 +787,58 @@ export function buildFallbackCopilotoCard(
 	if (candidate.stage === 'E4') {
 		if (candidate.isE4SaturationCheckIn) {
 			const rounds = candidate.unansweredPropertySendRounds ?? E4_MAX_UNANSWERED_SEND_ROUNDS;
+			const effectiveBuscar = getEffectiveBuscarUrl(candidate);
+			if (candidate.e4SaturationStep === 'post_checkin_inactive') {
+				const waitDays = candidate.daysSinceE4CheckIn ?? E4_POST_CHECKIN_INACTIVE_DAYS;
+				return {
+					contactId: candidate.contactId,
+					fullName: candidate.fullName,
+					telephon: candidate.telephon,
+					stage: candidate.stage,
+					priority: candidate.priority,
+					taskTitle: `🚫 E4 · Proponer Inactivo (IN) — ${candidate.fullName}`.slice(0, 75),
+					action: `Pasar a ${candidate.fullName} a Etapa 8 · Inactivo (IN) (confirmación manual). No enviar más mensajes.`,
+					objective:
+						'Depurar prospecto E4 sin reacción tras 3 rondas de propiedades, llamada de recalibración y 6 días de espera, sin enviar más mensajes.',
+					why: `Acumula ${rounds} rondas de envío de propiedades sin respuesta y pasaron ${waitDays} días desde la llamada/chequeo de recalibración sin reacción. Conviene confirmarlo como Inactivo (IN) o Pausarlo 3 meses.`,
+					recommendedExecution: 'whatsapp',
+					whatsappDraft: '',
+					suggestedStageChange: 'IN',
+					propertyIds: [],
+					propertyLinks: [],
+					e3FormUrl: effectiveBuscar,
+					callsWithoutReply: summary.callsWithoutReply,
+					propertySendsWithoutReply: summary.propertySendsWithoutReply,
+					usedFallback: true,
+					isE4SaturationCheckIn: true,
+					e4SaturationStep: 'post_checkin_inactive',
+					daysSinceE4CheckIn: waitDays,
+					askIfSellingProperty: false
+				};
+			}
+
 			return {
 				contactId: candidate.contactId,
 				fullName: candidate.fullName,
 				telephon: candidate.telephon,
 				stage: candidate.stage,
 				priority: candidate.priority,
-				taskTitle: `🛑 E4 · Chequeo anti-saturación — ${candidate.fullName}`.slice(0, 75),
-				action: `Pausar envío de links a ${candidate.fullName} (${rounds} envíos seguidos sin respuesta) y enviar 1 mensaje breve de chequeo para ajustar criterios o pausar.`,
+				taskTitle: `📞 E4 · Llamada recalibración — ${candidate.fullName}`.slice(0, 75),
+				action: `Llamar a ${candidate.fullName} (${rounds} envíos seguidos sin respuesta) para recalibrar criterios; si no contesta, enviar 1 WhatsApp de cierre respetuoso colgando.`,
 				objective:
-					'Evitar saturar al prospecto E4; confirmar si debemos ajustar criterios de búsqueda o pausar notificaciones.',
-				why: `Acumula ${rounds} días/rondas de envío de propiedades sin respuesta. Por candado anti-saturación E4 se detienen los links y se envía un chequeo breve.`,
-				recommendedExecution: 'whatsapp',
-				whatsappDraft: `Hola ${firstName}, te he compartido varias opciones recientemente pero no he sabido si alguna te llamó la atención. Para no saturarte, ¿te gustaría que ajustemos algo en tu búsqueda (zona, presupuesto o características) o prefieres que pongamos una pausa por ahora?`,
+					'Cambiar de canal tras 3 rondas sin respuesta: si contesta, ajustar búsqueda o definir estatus; si no contesta, enviar 1 solo WhatsApp respetuoso (si no responde en 6 días, se propondrá Inactivo).',
+				why: `Acumula ${rounds} días/rondas de envío de propiedades sin respuesta. Por candado anti-saturación E4 se detienen los links y se realiza llamada de recalibración (+1 WA de salida digna solo si no contesta).`,
+				recommendedExecution: 'call',
+				whatsappDraft: `Hola ${firstName}, te acabo de marcar porque te compartí varias opciones recientemente y no supe si alguna te gustó o si cambiaron tus planes. Para no saturarte con links que no te sirvan, dime si ajustamos zona/presupuesto o puedes actualizar tus criterios aquí:\n\n${effectiveBuscar}\n\nSi no alcanzo a saber de ti en unos días, detengo los envíos para no molestarte. ¡Quedo a la orden!`,
 				suggestedStageChange: 'NONE',
 				propertyIds: [],
 				propertyLinks: [],
-				e3FormUrl,
+				e3FormUrl: effectiveBuscar,
 				callsWithoutReply: summary.callsWithoutReply,
 				propertySendsWithoutReply: summary.propertySendsWithoutReply,
 				usedFallback: true,
 				isE4SaturationCheckIn: true,
+				e4SaturationStep: 'recalibration_call',
 				askIfSellingProperty: false
 			};
 		}
@@ -861,6 +906,14 @@ export function buildCopilotoPrompt(
 	candidate: CopilotoCandidate,
 	summary: BinnacleSummary
 ): string {
+	const effectiveBuscarUrl =
+		summary.isUnifiedE3Flow ||
+		summary.isColdOver180Days ||
+		candidate.stage === 'E3' ||
+		Boolean(candidate.isE4SaturationCheckIn)
+			? getEffectiveBuscarUrl(candidate)
+			: candidate.e3FormUrl || '';
+
 	const stageRules: Record<CopilotoStage, string> = {
 		E1: candidate.isE1Over10Days
 			? candidate.e1Step === 'send_options'
@@ -871,7 +924,7 @@ export function buildCopilotoPrompt(
 			? `Etapa E2 (Perfilamiento - Envío de opciones): enviar máx 3 propiedades compatibles con sus links exactos y avisar que mañana se le marcará para conocer impresiones. Datos opcionales aún faltantes en ficha: ${summary.missingProfileFields.join(', ') || 'ninguno'}.`
 			: `Etapa E2 (Perfilamiento - Llamada): llamar para conocer impresiones de las opciones y recabar datos faltantes (guía NO obligatoria: ${summary.missingProfileFields.join(', ') || 'perfil casi listo'}). Si no contesta, redactar WhatsApp breve para enviar al colgar.`,
 		E4: candidate.isE4SaturationCheckIn
-			? `REGLA E4 CANDADO ANTI-SATURACIÓN (#624): el prospecto E4 acumula ${candidate.unansweredPropertySendRounds ?? E4_MAX_UNANSWERED_SEND_ROUNDS} envíos de propiedades sin respuesta. DEBES pausar el envío de links (NO incluyas URLs ni propiedades) y redactar 1 mensaje breve y respetuoso de chequeo preguntando si ajustamos criterios de búsqueda o prefiere pausar. Canal: whatsapp. suggestedStageChange="NONE".`
+			? `REGLA E4 CANDADO ANTI-SATURACIÓN (#624 · LLAMADA DE RECALIBRACIÓN): el prospecto E4 acumula ${candidate.unansweredPropertySendRounds ?? E4_MAX_UNANSWERED_SEND_ROUNDS} envíos de propiedades sin respuesta. DEBES indicar recommendedExecution="call" y suggestedStageChange="NONE", pausando por completo el envío de propiedades (NO incluyas links de propiedades). En whatsappDraft redacta el mensaje único y respetuoso para enviar AL COLGAR si no contesta la llamada: menciona que le acabas de marcar tras compartirle opciones sin saber si alguna encajó, invítalo a ajustar criterios o actualizar su búsqueda incluyendo literalmente el link ${effectiveBuscarUrl} (NO digas "estrenamos herramienta", ya es cliente E4 perfilado), y avísale amablemente que si no responde en unos días detendrás los envíos para no saturarlo.`
 			: `Etapa E4 (Búsqueda Activa): enviar las propiedades compatibles proporcionadas (máx 3, priorizando MH → EB → S1 → S2 → S3) con sus links exactos para provocar cita.${summary.askIfSellingProperty ? ' Además, agrega al final una posdata breve y amable preguntando si para esta compra también necesita vender alguna propiedad actual (captación).' : ''}`,
 		E3: 'Etapa E3 (Filtro / Reactivación): seguir el flujo unificado en 2 pasos (Paso 1 sin link -> 2 días -> Paso 2 con link /buscar).',
 		PAU: 'Etapa PAU (Chequeo Trimestral de Contacto Pausado): hace 3 meses el cliente dijo que de momento no buscaba. Redacta un WhatsApp breve, respetuoso y sin presión preguntando si ya retomó su búsqueda de casa o si seguimos en pausa. NO incluyas links ni presiones; el contacto permanece en pausa a menos que confirme que sí reinició. Canal: whatsapp. suggestedStageChange="NONE".'
@@ -895,11 +948,6 @@ export function buildCopilotoPrompt(
 						? `REGLA >2 AÑOS SIN CONTACTO - PASO 1 (SIN LINK): el contacto tiene más de 2 años sin interacción previa. NO incluyas ningún link. Redacta el WhatsApp cercano siguiendo esta idea literal: "Hola [Nombre], hace algún tiempo nos contactaste buscando ${propPhrase}, te contacto para saber si sigues buscando." Canal: whatsapp. suggestedStageChange="NONE".`
 						: `REGLA UNIFICADA E3 (E1/E2/E3) - PASO 1 (SIN LINK): ${summary.isColdOver180Days ? 'el último contacto fue hace más de 180 días' : 'el lead está en estrategia de filtro/reactivación E3 (>30d o >=2 llam. sin respuesta)'}. NO incluyas ningún link en el mensaje. Redacta un WhatsApp natural: saluda (${summary.isColdOver180Days ? 'mencionando que hace tiempo no platican' : 'mencionando que seguimos al pendiente de su búsqueda'}), pregunta si sigue buscando casa o ya logró resolver, comenta que estrenamos una herramienta rápida (30 seg) donde indica qué necesita y le enviamos solo opciones nuevas que sí encajen con él sin llenarlo de mensajes, y cierra preguntando "¿Te interesa?". Canal: whatsapp. suggestedStageChange="NONE".`
 			: stageRules[candidate.stage];
-
-	const effectiveBuscarUrl =
-		summary.isUnifiedE3Flow || summary.isColdOver180Days || candidate.stage === 'E3'
-			? getEffectiveBuscarUrl(candidate)
-			: candidate.e3FormUrl || '';
 
 	const s3NoticePrompt = getS3ColleagueNotice(candidate.matchedProperties);
 	const propsText =
@@ -956,8 +1004,11 @@ export async function analyzeCandidateWithGemini(
 	const summary = summarizeContactBinnacles(binnacles, candidate);
 	const fallback = buildFallbackCopilotoCard(candidate, summary);
 
-	// Regla determinística (#642/#643): tarjetas de depuración a Inactivo salen directas sin mensaje ni llamada a Gemini
-	if (summary.coldStep === 'post_step2_inactive') {
+	// Regla determinística (#642/#643 y E4 +6d): tarjetas de depuración a Inactivo salen directas sin mensaje ni llamada a Gemini
+	if (
+		summary.coldStep === 'post_step2_inactive' ||
+		candidate.e4SaturationStep === 'post_checkin_inactive'
+	) {
 		return fallback;
 	}
 
@@ -1021,20 +1072,27 @@ export async function analyzeCandidateWithGemini(
 					? parsed.suggestedStageChange
 					: fallback.suggestedStageChange;
 
+			const isE4RecalibrationCall =
+				candidate.stage === 'E4' &&
+				Boolean(candidate.isE4SaturationCheckIn) &&
+				candidate.e4SaturationStep === 'recalibration_call';
+
 			return {
 				...fallback,
 				taskTitle: String(parsed.taskTitle || fallback.taskTitle).trim().slice(0, 85),
 				action: String(parsed.action || fallback.action).trim(),
 				objective: String(parsed.objective || fallback.objective).trim(),
 				why: String(parsed.why || fallback.why).trim(),
-				recommendedExecution: execType,
+				recommendedExecution: isE4RecalibrationCall ? 'call' : execType,
 				whatsappDraft: ensureRequiredLinksInDraft(
 					parsed.whatsappDraft || fallback.whatsappDraft,
 					candidate,
 					summary
 				),
 				suggestedStageChange:
-					summary.coldStep === 'step1_check' ? 'NONE' : suggestedStage,
+					summary.coldStep === 'step1_check' || isE4RecalibrationCall
+						? 'NONE'
+						: suggestedStage,
 				usedFallback: false
 			};
 		} catch {

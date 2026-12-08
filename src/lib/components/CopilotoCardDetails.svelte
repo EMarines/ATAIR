@@ -27,7 +27,10 @@
 	}
 
 	$: meta = (todoItem.copilotoMeta || {}) as CopilotoTodoMeta;
-	$: isInactiveOnlyCard = meta.coldStep === 'post_step2_inactive' && !draftText.trim();
+	$: isInactiveOnlyCard =
+		(meta.coldStep === 'post_step2_inactive' ||
+			meta.e4SaturationStep === 'post_checkin_inactive') &&
+		!draftText.trim();
 
 	let lastTodoId = todoItem?.id || '';
 	let draftText = todoItem.copilotoMeta?.whatsappDraft || '';
@@ -235,10 +238,17 @@
 		feedbackMsg = '';
 		try {
 			const nowMs = Date.now();
+			const isE4Sat = Boolean(meta.isE4SaturationCheckIn);
 			await infoToBinnacle({
 				date: nowMs,
 				to: meta.contactId,
-				action: answered ? 'Llamada concretada (Copiloto): ' : 'Llamada sin respuesta (Copiloto): ',
+				action: isE4Sat
+					? answered
+						? 'Llamada recalibración E4 concretada (Copiloto): '
+						: 'Chequeo anti-saturación E4 - Llamada sin respuesta (Copiloto): '
+					: answered
+						? 'Llamada concretada (Copiloto): '
+						: 'Llamada sin respuesta (Copiloto): ',
 				comment: answered
 					? `Contacto telefónico realizado. Objetivo: ${meta.objective}`
 					: 'Se intentó llamada telefónica y no contestó.'
@@ -249,7 +259,9 @@
 				await infoToBinnacle({
 					date: Date.now(),
 					to: meta.contactId,
-					action: 'WhatsApp tras llamada sin respuesta (Copiloto): ',
+					action: isE4Sat
+						? 'Chequeo anti-saturación E4 - WA tras llamada (Copiloto): '
+						: 'WhatsApp tras llamada sin respuesta (Copiloto): ',
 					comment: draftText.slice(0, 220)
 				});
 			}
@@ -470,7 +482,11 @@
 			{/if}
 			{#if meta.isE4SaturationCheckIn}
 				<span class="e4-sat-pill" title="Candado anti-saturación E4 (#624)">
-					🛑 E4 · Chequeo anti-saturación
+					{#if meta.e4SaturationStep === 'post_checkin_inactive'}
+						🚫 E4 · Sin reacción (+6d) → IN
+					{:else}
+						📞 E4 · Llamada recalibración
+					{/if}
 				</span>
 			{/if}
 			{#if meta.isColdOver180Days || meta.isColdOver2y || meta.coldStep}
@@ -550,7 +566,11 @@
 		{#if isInactiveOnlyCard}
 			<div class="inactive-only-box">
 				<div class="inactive-only-text">
-					🚫 Ciclo de seguimiento agotado sin respuesta. No es necesario enviar otro mensaje; solo márcalo como <strong>Inactivo (IN)</strong>.
+					{#if meta.e4SaturationStep === 'post_checkin_inactive'}
+						🚫 Sin reacción tras 3 rondas de propiedades, llamada/chequeo de recalibración y 6 días de espera. No es necesario enviar otro mensaje; confirma si deseas marcarlo como <strong>Inactivo (IN)</strong>.
+					{:else}
+						🚫 Ciclo de seguimiento agotado sin respuesta. No es necesario enviar otro mensaje; solo márcalo como <strong>Inactivo (IN)</strong>.
+					{/if}
 				</div>
 				<div class="inactive-only-actions">
 					<button type="button" class="btn-exec btn-inactive-primary" on:click={applySuggestedStageChange} disabled={isBusy}>

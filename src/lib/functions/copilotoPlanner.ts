@@ -13,6 +13,7 @@ import { getProposalUrl } from './urlUtils';
 export type CopilotoStage = 'E1' | 'E2' | 'E3' | 'E4' | 'PAU';
 export type CopilotoColdStep = 'step1_check' | 'step2_send_link' | 'post_step2_inactive';
 export type CopilotoInactiveTrigger = 'unanswered_touches' | 'post_step2';
+export type CopilotoE4SaturationStep = 'recalibration_call' | 'post_checkin_inactive';
 
 export const COLD_REACTIVATION_DAYS = 180;
 export const COLD_REACTIVATION_MS = COLD_REACTIVATION_DAYS * 86_400_000;
@@ -21,6 +22,8 @@ export const COLD_STEP2_WAIT_MS = COLD_STEP2_WAIT_HOURS * 3600_000;
 export const COLD_OVER2Y_STEP2_WAIT_DAYS = 5;
 export const COLD_OVER2Y_STEP2_WAIT_MS = COLD_OVER2Y_STEP2_WAIT_DAYS * 86_400_000;
 export const E4_MAX_UNANSWERED_SEND_ROUNDS = 3;
+export const E4_POST_CHECKIN_INACTIVE_DAYS = 6;
+export const E4_POST_CHECKIN_INACTIVE_MS = E4_POST_CHECKIN_INACTIVE_DAYS * 86_400_000;
 export const TWO_YEARS_MS = 2 * 365 * 86_400_000;
 export const E1_E2_MAX_DAYS = 30;
 export const E1_E2_MAX_MS = E1_E2_MAX_DAYS * 86_400_000;
@@ -133,11 +136,13 @@ export function isE4SaturationCheckInBinnacle(entry: Binnacle): boolean {
 	const act = normalizeActionText(entry?.action);
 	return (
 		act.includes('chequeo anti-saturacion e4') ||
-		act.includes('chequeo anti saturacion e4')
+		act.includes('chequeo anti saturacion e4') ||
+		act.includes('recalibracion e4')
 	);
 }
 
 export function isColdStep2Binnacle(entry: Binnacle): boolean {
+	if (isE4SaturationCheckInBinnacle(entry)) return false;
 	const act = normalizeActionText(entry?.action);
 	if (
 		act.includes('reactivacion >180d paso 2') ||
@@ -326,7 +331,7 @@ export function getContactActivitySnapshot(
 				getContactCreatedAtMs(meta?.executedAt) ??
 				getContactCreatedAtMs((todo as any)?.createdAt) ??
 				0;
-			if (meta?.isE4SaturationCheckIn && doneMs > 0) {
+			if (meta?.isE4SaturationCheckIn && meta?.e4SaturationStep !== 'post_checkin_inactive' && doneMs > 0) {
 				if (lastE4SaturationCheckInMs === null || doneMs > lastE4SaturationCheckInMs) {
 					lastE4SaturationCheckInMs = doneMs;
 				}
@@ -387,6 +392,19 @@ export function getContactActivitySnapshot(
 		lastE4SaturationCheckInMs,
 		lastNonReactivationTouchMs
 	};
+}
+
+export function isE4ContactSaturated(
+	contact: Contact,
+	contactBinnacles: Binnacle[] = [],
+	existingTodos: Todo[] = []
+): boolean {
+	if (!contact?.id) return false;
+	const activity = getContactActivitySnapshot(contact, contactBinnacles, existingTodos);
+	return (
+		!activity.hasUnansweredInbound &&
+		activity.unansweredPropertySendRounds >= E4_MAX_UNANSWERED_SEND_ROUNDS
+	);
 }
 
 /**
@@ -682,7 +700,9 @@ export interface CopilotoCandidate {
 	daysSinceLastTouch?: number | null;
 	lastTouchMs?: number;
 	isE4SaturationCheckIn?: boolean;
+	e4SaturationStep?: CopilotoE4SaturationStep;
 	unansweredPropertySendRounds?: number;
+	daysSinceE4CheckIn?: number | null;
 	isPausedCheckIn?: boolean;
 	pausedReactivateAt?: number | null;
 }
@@ -865,7 +885,9 @@ function buildCandidateRecord(
 		daysSinceLastTouch?: number | null;
 		lastTouchMs?: number;
 		isE4SaturationCheckIn?: boolean;
+		e4SaturationStep?: CopilotoE4SaturationStep;
 		unansweredPropertySendRounds?: number;
+		daysSinceE4CheckIn?: number | null;
 		isPausedCheckIn?: boolean;
 		pausedReactivateAt?: number | null;
 	}
@@ -877,7 +899,8 @@ function buildCandidateRecord(
 		stage === 'E3' ||
 		Boolean(extra?.coldStep) ||
 		Boolean(extra?.isColdOver180Days) ||
-		Boolean(extra?.isPausedCheckIn);
+		Boolean(extra?.isPausedCheckIn) ||
+		Boolean(extra?.isE4SaturationCheckIn);
 	return {
 		contactId,
 		name: contact.name || '',
@@ -913,7 +936,9 @@ function buildCandidateRecord(
 		daysSinceLastTouch: extra?.daysSinceLastTouch,
 		lastTouchMs: extra?.lastTouchMs ?? 0,
 		isE4SaturationCheckIn: extra?.isE4SaturationCheckIn,
+		e4SaturationStep: extra?.e4SaturationStep,
 		unansweredPropertySendRounds: extra?.unansweredPropertySendRounds,
+		daysSinceE4CheckIn: extra?.daysSinceE4CheckIn,
 		isPausedCheckIn: extra?.isPausedCheckIn,
 		pausedReactivateAt: extra?.pausedReactivateAt,
 		...(includeBuscarLink
@@ -1091,8 +1116,25 @@ export function planCopilotoCandidates(
 					activity.lastE4SaturationCheckInMs !== null &&
 					activity.lastE4SaturationCheckInMs >= (activity.lastPropertySendMs ?? 0) &&
 					activity.lastInboundMs <= activity.lastE4SaturationCheckInMs;
-				if (alreadySentCheckIn) {
-					skippedGracePeriod++;
+				if (alreadySentCheckIn && activity.lastE4SaturationCheckInMs !== null) {
+					const elapsedSinceCheckIn = nowMs - activity.lastE4SaturationCheckInMs;
+					if (elapsedSinceCheckIn < E4_POST_CHECKIN_INACTIVE_MS) {
+						skippedGracePeriod++;
+						continue;
+					}
+					e4List.push(
+						buildCandidateRecord(contact, 'E4', 3, false, [], baseUrl, {
+							hasUnansweredInbound: false,
+							lastTouchMs: activity.lastTouchMs,
+							isE4SaturationCheckIn: true,
+							e4SaturationStep: 'post_checkin_inactive',
+							unansweredPropertySendRounds: activity.unansweredPropertySendRounds,
+							daysSinceE4CheckIn: Math.max(
+								E4_POST_CHECKIN_INACTIVE_DAYS,
+								Math.floor(elapsedSinceCheckIn / 86_400_000)
+							)
+						})
+					);
 					continue;
 				}
 				e4List.push(
@@ -1100,6 +1142,7 @@ export function planCopilotoCandidates(
 						hasUnansweredInbound: false,
 						lastTouchMs: activity.lastTouchMs,
 						isE4SaturationCheckIn: true,
+						e4SaturationStep: 'recalibration_call',
 						unansweredPropertySendRounds: activity.unansweredPropertySendRounds
 					})
 				);

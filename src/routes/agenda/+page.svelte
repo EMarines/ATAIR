@@ -995,6 +995,7 @@
                           repliedToStep1: card.repliedToStep1,
                           daysSinceLastTouch: card.daysSinceLastTouch ?? null,
                           isE4SaturationCheckIn: card.isE4SaturationCheckIn ?? false,
+                          e4SaturationStep: card.e4SaturationStep,
                           isPausedCheckIn: card.isPausedCheckIn,
                           pausedReactivateAt: card.pausedReactivateAt ?? null,
                           runDate: planData.runDate,

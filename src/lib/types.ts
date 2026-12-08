@@ -288,6 +288,7 @@ export interface CopilotoTodoMeta {
   daysSinceLastTouch?: number | null;
   lastTouchMs?: number | null;
   isE4SaturationCheckIn?: boolean;
+  e4SaturationStep?: 'recalibration_call' | 'post_checkin_inactive' | string;
   isPausedCheckIn?: boolean;
   pausedReactivateAt?: number | null;
   proposedClose?: boolean;
