@@ -1,5 +1,5 @@
 import { writable } from 'svelte/store';
-import type { Contact, Property, Binnacle, Todo, EbColleague } from '$types';
+import type { Contact, Property, Binnacle, Todo, EbColleague, WaGroupSettings } from '$types';
 import { firebase } from './firebaseStores';
 
 const defaultContact: Contact = {
@@ -294,6 +294,8 @@ export const contactsStore = createContactsStore();
 export const binnaclesStore = writable<Binnacle[]>([]);
 export const propertiesStore = writable<Property[]>([]);
 export const propertiesEBStore = writable<Property[]>([]);
+export const propertiesWAStore = writable<Property[]>([]);
+export const waGroupSettingsStore = writable<WaGroupSettings | null>(null);
 export const ebColleaguesStore = writable<EbColleague[]>([]);
 export const property = writable<Property | null>(null);
 export const contact = createContactStore();

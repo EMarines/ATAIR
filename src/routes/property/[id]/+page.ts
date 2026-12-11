@@ -43,8 +43,8 @@ export const load: PageLoad = async ({ params }) => {
         }
     }
 
-    // 3. Fallback: Check propertiesEB (L2) and legacy easybroker_properties collections
-    for (const colName of ['propertiesEB', 'easybroker_properties']) {
+    // 3. Fallback: Check propertiesEB (L2), propertiesWA (L2 Grupos WA) and legacy easybroker_properties collections
+    for (const colName of ['propertiesEB', 'propertiesWA', 'easybroker_properties']) {
         try {
             const ebDocRef = doc(db, colName, id);
             const ebDocSnap = await getDoc(ebDocRef);
