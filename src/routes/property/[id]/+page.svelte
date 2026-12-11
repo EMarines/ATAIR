@@ -29,6 +29,12 @@
 		returnL1ToEB,
 		sendColleagueWhatsApp
 	} from '$lib/functions/propertiesEB';
+	import {
+		moveWAToL1,
+		needsWAReconfirmation,
+		returnL1ToWA,
+		sendWaColleagueWhatsApp
+	} from '$lib/functions/propertiesWA';
 	import { deleteDoc, updateDoc, doc, addDoc, collection } from 'firebase/firestore';
 	import { db } from '$lib/firebase_toggle';
 	import { diaTarde } from '$lib/functions/dateFunctions';
@@ -47,14 +53,45 @@
 	// findPropertiesForContact
 	export let data;
 	let property = data.property as Property;
-	$: isL2Property = data?.collectionSource === 'propertiesEB';
-	$: isFromEB = Boolean(isL2Property || property?.fromPropertiesEB || property?.inL1);
-	$: ebNeedsReconfirm = isFromEB && needsEBReconfirmation(property, 30);
+	$: isL2EBProperty = data?.collectionSource === 'propertiesEB';
+	$: isL2WAProperty = data?.collectionSource === 'propertiesWA';
+	$: isL2Property = isL2EBProperty || isL2WAProperty;
+	$: isFromWA = Boolean(isL2WAProperty || property?.fromPropertiesWA || property?.source === 'wa_group');
+	$: isFromEB = Boolean(isL2EBProperty || property?.fromPropertiesEB || (property?.inL1 && !isFromWA));
+	$: isFromRadarL2 = isFromEB || isFromWA;
+	$: ebNeedsReconfirm = isFromWA
+		? needsWAReconfirmation(property, 30)
+		: isFromEB && needsEBReconfirmation(property, 30);
 	let ebBusy = false;
 	let ebPhoneModalOpen = false;
 	let ebPhoneModalMode: 'wa1' | 'wa2' = 'wa1';
 
 	async function handleDetailColleagueWA(mode: 'wa1' | 'wa2') {
+		if (isFromWA) {
+			const waPhone = String(property?.agentPhone || '').replace(/\D/g, '');
+			if (waPhone.length < 10) {
+				notifications.error('Esta propiedad de grupo WA no trae número del colega.', 4500);
+				return;
+			}
+			try {
+				const res = await sendWaColleagueWhatsApp(property, mode, waPhone);
+				property = {
+					...property,
+					agentPhone: waPhone,
+					...(mode === 'wa1' ? { waRequestedAtMs: res.nowMs } : { waReconfirmedAtMs: res.nowMs })
+				};
+				notifications.success(
+					mode === 'wa1'
+						? '📲 WhatsApp de disponibilidad y autorización abierto.'
+						: '📲 WhatsApp de reconfirmación (>30d) abierto.',
+					4500
+				);
+			} catch (err: any) {
+				notifications.error(err?.message || 'Error al abrir WhatsApp al colega.', 5000);
+			}
+			return;
+		}
+
 		const savedPhone = resolveColleaguePhone(property, $ebColleaguesStore);
 		if (!savedPhone) {
 			ebPhoneModalMode = mode;
@@ -83,7 +120,7 @@
 		if (ebBusy) return;
 		ebBusy = true;
 		try {
-			const res = await moveEBToL1(property);
+			const res = isFromWA ? await moveWAToL1(property) : await moveEBToL1(property);
 			property = { ...property, inL1: true, l1DocId: res.l1DocId, movedToL1AtMs: res.nowMs };
 			notifications.success('✅ Propiedad copiada a L1 como No publicada (marca de agua "En L1" en L2).', 5500);
 		} catch (err: any) {
@@ -97,8 +134,13 @@
 		if (ebBusy) return;
 		ebBusy = true;
 		try {
-			await returnL1ToEB(property);
-			notifications.info('↩️ Propiedad regresada a L2 y eliminada de L1.', 4500);
+			if (isFromWA || property?.fromPropertiesWA) {
+				await returnL1ToWA(property);
+				notifications.info('↩️ Propiedad regresada a L2 Grupos WA y eliminada de L1.', 4500);
+			} else {
+				await returnL1ToEB(property);
+				notifications.info('↩️ Propiedad regresada a L2 y eliminada de L1.', 4500);
+			}
 			goto('/properties');
 		} catch (err: any) {
 			notifications.error(err?.message || 'No se pudo regresar a L2.', 5000);
@@ -1174,7 +1216,7 @@
 						disabled={isL2Property}
 						on:click={findCustomers}
 						title={isL2Property
-							? 'En L2 (Bolsa EB): pasa primero a L1 para compartir a leads'
+							? 'En L2: pasa primero a L1 para compartir a leads'
 							: isPaused
 								? 'Propiedad no publicada: cámbiala a Publicada para difundir'
 								: 'Buscar contactos Etapa 4 compatibles'}
@@ -1204,11 +1246,15 @@
 			</div>
 		</div>
 
-		{#if isFromEB}
+		{#if isFromRadarL2}
 			<div class="eb-colleague-banner">
 				<div class="eb-colleague-info">
 					<div class="eb-colleague-title">
-						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if isFromWA}
+							{isL2Property ? '💬 RADAR L2 (Grupo WhatsApp)' : '🔒 Importada de Grupo WA → L1 (No publicada)'}
+						{:else}
+							{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{/if}
 						{#if property.inL1 && isL2Property}
 							<span class="eb-l1-pill">✅ Ya en L1</span>
 						{/if}
@@ -1217,14 +1263,21 @@
 						{/if}
 					</div>
 					<div class="eb-colleague-meta">
-						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
-						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
-						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
-						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
-						{#if property.ebUrl}
-							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
-								Ver ficha en EasyBroker ↗
-							</a>
+						{#if isFromWA}
+							<span>💬 {property.waGroupName || 'Grupo WA'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							{#if property.agentPhone}<span>📞 {property.agentPhone}</span>{/if}
+							{#if property.waContentType === 'flyer'}<span>🖼️ Flyer</span>{/if}
+						{:else}
+							<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+							{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+							{#if property.ebUrl}
+								<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+									Ver ficha en EasyBroker ↗
+								</a>
+							{/if}
 						{/if}
 					</div>
 				</div>
@@ -1243,7 +1296,7 @@
 						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
 							<span>➡️ Pasar a L1 (No publicada)</span>
 						</button>
-					{:else if property.inL1 || property.fromPropertiesEB}
+					{:else if property.inL1 || property.fromPropertiesEB || property.fromPropertiesWA}
 						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
 							<span>↩️ Regresar a L2</span>
 						</button>
@@ -1290,11 +1343,15 @@
 		<div class="prop__ima__info" class:is-paused-card={isPaused}>
 			<div class="prop__image">
 				<p class="prop__clave">{property.public_id}</p>
-				{#if isFromEB}
+				{#if isFromRadarL2}
 			<div class="eb-colleague-banner">
 				<div class="eb-colleague-info">
 					<div class="eb-colleague-title">
-						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if isFromWA}
+							{isL2Property ? '💬 RADAR L2 (Grupo WhatsApp)' : '🔒 Importada de Grupo WA → L1 (No publicada)'}
+						{:else}
+							{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{/if}
 						{#if property.inL1 && isL2Property}
 							<span class="eb-l1-pill">✅ Ya en L1</span>
 						{/if}
@@ -1303,14 +1360,21 @@
 						{/if}
 					</div>
 					<div class="eb-colleague-meta">
-						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
-						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
-						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
-						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
-						{#if property.ebUrl}
-							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
-								Ver ficha en EasyBroker ↗
-							</a>
+						{#if isFromWA}
+							<span>💬 {property.waGroupName || 'Grupo WA'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							{#if property.agentPhone}<span>📞 {property.agentPhone}</span>{/if}
+							{#if property.waContentType === 'flyer'}<span>🖼️ Flyer</span>{/if}
+						{:else}
+							<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+							{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+							{#if property.ebUrl}
+								<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+									Ver ficha en EasyBroker ↗
+								</a>
+							{/if}
 						{/if}
 					</div>
 				</div>
@@ -1329,7 +1393,7 @@
 						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
 							<span>➡️ Pasar a L1 (No publicada)</span>
 						</button>
-					{:else if property.inL1 || property.fromPropertiesEB}
+					{:else if property.inL1 || property.fromPropertiesEB || property.fromPropertiesWA}
 						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
 							<span>↩️ Regresar a L2</span>
 						</button>
@@ -1360,7 +1424,28 @@
 						<h2>Precio $ {toComaSep(property.price)}.</h2>
 						<p class="alta__prop">Alta: {formatDate(Number(property.created_at))}</p>
 					</div>
-					{#if property.source === 'synergy' || property.procedencia?.startsWith('S') || property.companiaCaptadora || property.idCompaniaCaptadora}
+					{#if property.source === 'wa_group' || property.fromPropertiesWA}
+						<div class="prop__captador_row">
+							<span class="badge-syn-tag">
+								💬 Grupo WA: {property.waGroupName || 'WhatsApp'}
+							</span>
+							{#if property.waContentType === 'flyer'}
+								<span class="badge-comp-tag">🖼️ Flyer</span>
+							{/if}
+							{#if property.agentPhone}
+								<a
+									href="https://wa.me/52{String(property.agentPhone).replace(/\D/g, '')}"
+									target="_blank"
+									rel="noopener noreferrer"
+									class="badge-phone-link"
+								>
+									👤 {property.agentName || 'Colega'} · 📞 {property.agentPhone} (WhatsApp)
+								</a>
+							{:else if property.agentName}
+								<span class="badge-comp-tag">👤 {property.agentName}</span>
+							{/if}
+						</div>
+					{:else if property.source === 'synergy' || property.procedencia?.startsWith('S') || property.companiaCaptadora || property.idCompaniaCaptadora}
 						{@const procLabel = (property.procedencia || '').replace(/^Sinergia\s*/i, '').trim()}
 						<div class="prop__captador_row">
 							<span class="badge-syn-tag">
@@ -2164,11 +2249,15 @@
 				{/if}
 			</p>
 
-			{#if isFromEB}
+			{#if isFromRadarL2}
 			<div class="eb-colleague-banner">
 				<div class="eb-colleague-info">
 					<div class="eb-colleague-title">
-						{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{#if isFromWA}
+							{isL2Property ? '💬 RADAR L2 (Grupo WhatsApp)' : '🔒 Importada de Grupo WA → L1 (No publicada)'}
+						{:else}
+							{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
+						{/if}
 						{#if property.inL1 && isL2Property}
 							<span class="eb-l1-pill">✅ Ya en L1</span>
 						{/if}
@@ -2177,14 +2266,21 @@
 						{/if}
 					</div>
 					<div class="eb-colleague-meta">
-						<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
-						{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
-						<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
-						{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
-						{#if property.ebUrl}
-							<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
-								Ver ficha en EasyBroker ↗
-							</a>
+						{#if isFromWA}
+							<span>💬 {property.waGroupName || 'Grupo WA'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							{#if property.agentPhone}<span>📞 {property.agentPhone}</span>{/if}
+							{#if property.waContentType === 'flyer'}<span>🖼️ Flyer</span>{/if}
+						{:else}
+							<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
+							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
+							<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
+							{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
+							{#if property.ebUrl}
+								<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
+									Ver ficha en EasyBroker ↗
+								</a>
+							{/if}
 						{/if}
 					</div>
 				</div>
@@ -2203,7 +2299,7 @@
 						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
 							<span>➡️ Pasar a L1 (No publicada)</span>
 						</button>
-					{:else if property.inL1 || property.fromPropertiesEB}
+					{:else if property.inL1 || property.fromPropertiesEB || property.fromPropertiesWA}
 						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
 							<span>↩️ Regresar a L2</span>
 						</button>

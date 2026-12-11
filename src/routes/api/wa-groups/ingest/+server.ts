@@ -150,6 +150,44 @@ async function fetchPortalPreview(url: string): Promise<{
 	}
 }
 
+type ValidImageInput = {
+	dataUrl: string;
+	mimeType: string;
+	base64: string;
+	filename: string;
+};
+
+async function uploadBundleImagesToStorage(
+	docId: string,
+	validImages: ValidImageInput[]
+): Promise<{ urls: string[]; uploadErrors: string[] }> {
+	const urls: string[] = [];
+	const uploadErrors: string[] = [];
+	const targetStorage = prodStorage || storage;
+	if (!targetStorage || validImages.length === 0) {
+		return { urls, uploadErrors };
+	}
+
+	for (let i = 0; i < validImages.length; i++) {
+		try {
+			const img = validImages[i];
+			const decoded = decodeBase64Payload(img.dataUrl);
+			const safeFile = sanitizeWaFilename(img.filename, img.mimeType);
+			const storagePath = `properties/wa_groups/${docId}/${i}_${safeFile}`;
+			const fileRef = ref(targetStorage, storagePath);
+			const snap = await uploadBytes(fileRef, decoded.bytes, { contentType: img.mimeType });
+			const downloadUrl = await getDownloadURL(snap.ref);
+			urls.push(downloadUrl);
+		} catch (uploadErr: any) {
+			const msg = uploadErr?.message || String(uploadErr);
+			uploadErrors.push(`img_${i}: ${msg}`);
+			console.warn(`[WA Groups Ingest] Error subiendo imagen ${i} para ${docId}:`, uploadErr);
+		}
+	}
+
+	return { urls, uploadErrors };
+}
+
 async function mergeGroupSighting(
 	docId: string,
 	existingData: Record<string, any>,
@@ -159,8 +197,9 @@ async function mergeGroupSighting(
 		timestampMs: number;
 		messageIds: string[];
 		mediaSha256s: string[];
+		validImages?: ValidImageInput[];
 	}
-) {
+): Promise<{ backfilledPhotosCount: number; uploadErrors: string[] }> {
 	const existingGroups: Array<{ jid: string; name: string; tsMs: number }> = Array.isArray(
 		existingData.waGroupsSeen
 	)
@@ -184,12 +223,35 @@ async function mergeGroupSighting(
 		: [];
 	const mergedShas = Array.from(new Set([...existingShas, ...params.mediaSha256s])).slice(-30);
 
-	await updateDoc(doc(db, 'propertiesWA', docId), {
+	const patch: Record<string, any> = {
 		waGroupsSeen: existingGroups,
 		waMessageIds: mergedMsgIds,
 		waMediaSha256s: mergedShas,
 		updated_at: new Date().toISOString()
-	});
+	};
+
+	let backfilledPhotosCount = 0;
+	let uploadErrors: string[] = [];
+	const needsImages =
+		!Array.isArray(existingData.images) ||
+		existingData.images.length === 0 ||
+		!existingData.title_image_full;
+
+	if (needsImages && Array.isArray(params.validImages) && params.validImages.length > 0) {
+		const res = await uploadBundleImagesToStorage(docId, params.validImages);
+		uploadErrors = res.uploadErrors;
+		if (res.urls.length > 0) {
+			backfilledPhotosCount = res.urls.length;
+			patch.images = res.urls;
+			patch.property_images = res.urls.map((url) => ({ url }));
+			patch.title_image_thumb = res.urls[0];
+			patch.title_image_full = res.urls[0];
+			patch.imagenPrincipal = res.urls[0];
+		}
+	}
+
+	await updateDoc(doc(db, 'propertiesWA', docId), patch);
+	return { backfilledPhotosCount, uploadErrors };
 }
 
 async function findExistingByHashOrMessage(
@@ -471,17 +533,20 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (!dryRun) {
 			const dupByHash = await findExistingByHashOrMessage(mediaSha256s, messageIds);
 			if (dupByHash) {
-				await mergeGroupSighting(dupByHash.docId, dupByHash.data, {
+				const mergeRes = await mergeGroupSighting(dupByHash.docId, dupByHash.data, {
 					groupJid,
 					groupName,
 					timestampMs,
 					messageIds,
-					mediaSha256s
+					mediaSha256s,
+					validImages
 				});
 				return json({
 					success: true,
 					action: 'duplicate_merged',
 					docId: dupByHash.docId,
+					backfilledPhotosCount: mergeRes.backfilledPhotosCount,
+					...(mergeRes.uploadErrors.length > 0 ? { uploadErrors: mergeRes.uploadErrors } : {}),
 					reason: 'Duplicado exacto por sha256 o messageId'
 				});
 			}
@@ -587,17 +652,20 @@ export const POST: RequestHandler = async ({ request }) => {
 
 			if (semanticDup) {
 				const fullExisting = colleagueSnap.docs.find((d) => d.id === semanticDup.docId)?.data() || {};
-				await mergeGroupSighting(semanticDup.docId, fullExisting, {
+				const mergeRes = await mergeGroupSighting(semanticDup.docId, fullExisting, {
 					groupJid,
 					groupName,
 					timestampMs,
 					messageIds,
-					mediaSha256s
+					mediaSha256s,
+					validImages
 				});
 				return json({
 					success: true,
 					action: 'duplicate_merged',
 					docId: semanticDup.docId,
+					backfilledPhotosCount: mergeRes.backfilledPhotosCount,
+					...(mergeRes.uploadErrors.length > 0 ? { uploadErrors: mergeRes.uploadErrors } : {}),
 					reason: 'Duplicado semántico de propiedad del mismo colega'
 				});
 			}
@@ -611,25 +679,12 @@ export const POST: RequestHandler = async ({ request }) => {
 			`${resolvedPhone}_${cleanColonia}_${cleanPrice}_${timestampMs}`;
 		const docId = buildWaPropertyDocId(seed);
 
-		const uploadedPhotoUrls: string[] = [];
-		if (!dryRun) {
-			const targetStorage = prodStorage || storage;
-			if (targetStorage && validImages.length > 0) {
-				for (let i = 0; i < validImages.length; i++) {
-					try {
-						const img = validImages[i];
-						const decoded = decodeBase64Payload(img.dataUrl);
-						const safeFile = sanitizeWaFilename(img.filename, img.mimeType);
-						const storagePath = `properties/wa_groups/${docId}/${i}_${safeFile}`;
-						const fileRef = ref(targetStorage, storagePath);
-						const snap = await uploadBytes(fileRef, decoded.bytes, { contentType: img.mimeType });
-						const downloadUrl = await getDownloadURL(snap.ref);
-						uploadedPhotoUrls.push(downloadUrl);
-					} catch (uploadErr) {
-						console.warn(`[WA Groups Ingest] Error subiendo imagen ${i} para ${docId}:`, uploadErr);
-					}
-				}
-			}
+		let uploadedPhotoUrls: string[] = [];
+		let uploadErrors: string[] = [];
+		if (!dryRun && validImages.length > 0) {
+			const upRes = await uploadBundleImagesToStorage(docId, validImages);
+			uploadedPhotoUrls = upRes.urls;
+			uploadErrors = upRes.uploadErrors;
 		}
 
 		const finalImages =
@@ -734,6 +789,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			confidence,
 			waContentType,
 			photosCount: finalImages.length,
+			...(uploadErrors.length > 0 ? { uploadErrors } : {}),
 			summary: {
 				title: cleanTitle,
 				price: cleanPrice,
