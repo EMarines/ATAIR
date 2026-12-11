@@ -1343,66 +1343,7 @@
 		<div class="prop__ima__info" class:is-paused-card={isPaused}>
 			<div class="prop__image">
 				<p class="prop__clave">{property.public_id}</p>
-				{#if isFromRadarL2}
-			<div class="eb-colleague-banner">
-				<div class="eb-colleague-info">
-					<div class="eb-colleague-title">
-						{#if isFromWA}
-							{isL2Property ? '💬 RADAR L2 (Grupo WhatsApp)' : '🔒 Importada de Grupo WA → L1 (No publicada)'}
-						{:else}
-							{isL2Property ? '🔎 RADAR L2 (Bolsa EasyBroker)' : '🔒 Importada de Bolsa EB → L1 (No publicada)'}
-						{/if}
-						{#if property.inL1 && isL2Property}
-							<span class="eb-l1-pill">✅ Ya en L1</span>
-						{/if}
-						{#if ebNeedsReconfirm}
-							<span class="eb-warn-pill">⚠️ +30 días · Reconfirmar</span>
-						{/if}
-					</div>
-					<div class="eb-colleague-meta">
-						{#if isFromWA}
-							<span>💬 {property.waGroupName || 'Grupo WA'}</span>
-							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
-							{#if property.agentPhone}<span>📞 {property.agentPhone}</span>{/if}
-							{#if property.waContentType === 'flyer'}<span>🖼️ Flyer</span>{/if}
-						{:else}
-							<span>🏢 {property.agencyName || 'Inmobiliaria EB'}</span>
-							{#if property.agentName}<span>👤 {property.agentName}</span>{/if}
-							<span>🤝 Comisión compartida: {property.sharedCommissionPct || 50}%</span>
-							{#if property.ebPublishedText}<span>🕒 {property.ebPublishedText}</span>{/if}
-							{#if property.ebUrl}
-								<a href={property.ebUrl} target="_blank" rel="noopener noreferrer" class="eb-ext-link">
-									Ver ficha en EasyBroker ↗
-								</a>
-							{/if}
-						{/if}
-					</div>
-				</div>
-				<div class="eb-colleague-actions">
-					<button type="button" class="eb-pill-btn eb-wa-btn" on:click={() => handleDetailColleagueWA('wa1')}>
-						<i class="fa-brands fa-whatsapp"></i>
-						<span>WA 1 · Pedir</span>
-					</button>
-					{#if ebNeedsReconfirm || property.waRequestedAtMs}
-						<button type="button" class="eb-pill-btn eb-wa2-btn" on:click={() => handleDetailColleagueWA('wa2')}>
-							<i class="fa-brands fa-whatsapp"></i>
-							<span>WA 2 · Reconfirmar</span>
-						</button>
-					{/if}
-					{#if isL2Property && !property.inL1}
-						<button type="button" class="eb-pill-btn eb-l1-btn" disabled={ebBusy} on:click={handleDetailMoveToL1}>
-							<span>➡️ Pasar a L1 (No publicada)</span>
-						</button>
-					{:else if property.inL1 || property.fromPropertiesEB || property.fromPropertiesWA}
-						<button type="button" class="eb-pill-btn eb-ret-btn" disabled={ebBusy} on:click={handleDetailReturnToL2}>
-							<span>↩️ Regresar a L2</span>
-						</button>
-					{/if}
-				</div>
-			</div>
-		{/if}
-
-		{#if isPaused}
+				{#if isPaused}
 					<span class="detail-paused-badge" style="background: {currentStatusMeta.dotColor};">
 						⏸ {currentStatusMeta.badgeText}
 					</span>
@@ -3289,6 +3230,16 @@
 		position: relative;
 		display: flex;
 		width: 50%;
+		overflow: hidden;
+	}
+
+	.prop__image img {
+		max-width: 100%;
+		width: 100%;
+		height: auto;
+		object-fit: contain;
+		display: block;
+		border-radius: 8px;
 	}
 
 	.prop__clave {
