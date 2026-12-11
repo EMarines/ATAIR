@@ -84,6 +84,31 @@ export {
 	moveEBToL1,
 	returnL1ToEB
 } from './propertiesEB';
+export {
+	buildWaColleagueWA1Message,
+	buildWaColleagueWA2Message,
+	sendWaColleagueWhatsApp,
+	getPropertyWAAgeDays,
+	needsWAReconfirmation,
+	moveWAToL1,
+	returnL1ToWA,
+	dismissWAProperty,
+	restoreWAProperty,
+	saveWaGroupSettings
+} from './propertiesWA';
+export {
+	normalizePhone10,
+	normalizeSemanticText,
+	extractAllUrls,
+	isSocialOrMeetingUrl,
+	extractNonSocialUrls,
+	isSocialOnlyPost,
+	isNoiseMessage,
+	bundleGroupMessages,
+	buildWaPropertyDocId,
+	isSemanticDuplicate,
+	stripAgencyBrands
+} from './waGroupBundler';
 export { sortBinnacle } from './sort';
 export { mosRange } from './rangeValue';
 export { convertOperationEbFb, convertOperation } from './converterEb-Fb';

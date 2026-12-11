@@ -1,7 +1,14 @@
 <script lang="ts">
-  import { propertiesStore, propertiesEBStore, ebColleaguesStore } from '$lib/stores/dataStore';
+  import {
+    propertiesStore,
+    propertiesEBStore,
+    propertiesWAStore,
+    waGroupSettingsStore,
+    ebColleaguesStore
+  } from '$lib/stores/dataStore';
   import { CardProperty, Search } from '$components';
   import EbColleaguePhoneModal from '$lib/components/EbColleaguePhoneModal.svelte';
+  import WaGroupsConfigModal from '$lib/components/WaGroupsConfigModal.svelte';
   import {
     isPausedProperty,
     resolvePropertyStatusKey
@@ -14,11 +21,20 @@
     returnL1ToEB,
     sendColleagueWhatsApp
   } from '$lib/functions/propertiesEB';
+  import {
+    dismissWAProperty,
+    getPropertyWAAgeDays,
+    moveWAToL1,
+    needsWAReconfirmation,
+    restoreWAProperty,
+    returnL1ToWA,
+    sendWaColleagueWhatsApp
+  } from '$lib/functions/propertiesWA';
   import { notifications } from '$lib/stores/notificationStore';
   import type { Property } from '$lib/types';
   import { goto } from '$app/navigation';
 
-  let activeList: 'L1' | 'L2' = 'L1';
+  let activeList: 'L1' | 'L2' | 'L2_WA' = 'L1';
   let searchTerm = "";
   let selectedSource: 'all' | 'easybroker' | 'direct' | 'synergy' | 'external' | 'not_published' | 'paused' = 'all';
 
@@ -29,6 +45,15 @@
   let ebDateTo = '';
   let reconfirmDays = 30;
   let busyPropId = '';
+
+  // Filtros exclusivos de L2 (propertiesWA - Grupos WhatsApp)
+  let waStatusFilter: 'all' | 'new' | 'requested' | 'in_l1' | 'reconfirm' | 'dismissed' = 'all';
+  let waDatePreset: 'all' | '2d' | '7d' | 'over30' | 'custom' = 'all';
+  let waDateFrom = '';
+  let waDateTo = '';
+  let waSelectedGroup = 'all';
+  let waConfigModalOpen = false;
+  let isSyncingWA = false;
 
   // Modal de teléfono de colega
   let phoneModalOpen = false;
@@ -140,6 +165,74 @@
   $: ebInL1Count = $propertiesEBStore.filter((p) => Boolean(p.inL1)).length;
   $: ebReconfirmCount = $propertiesEBStore.filter((p) => needsEBReconfirmation(p, reconfirmDays)).length;
 
+  // Filtrado y contadores reactivos L2 (propertiesWA - Grupos WhatsApp)
+  $: waAvailableGroups = Array.from(
+    new Map(
+      $propertiesWAStore
+        .filter((p) => p.waGroupJid && p.waGroupName)
+        .map((p) => [String(p.waGroupJid), String(p.waGroupName)])
+    ).entries()
+  ).map(([jid, name]) => ({ jid, name }));
+
+  $: filteredWAProperties = [...$propertiesWAStore]
+    .sort((a, b) => Number(b.waPublishedAtMs || b.capturedAtMs || b.created_at || 0) - Number(a.waPublishedAtMs || a.capturedAtMs || a.created_at || 0))
+    .filter((prop) => {
+      const isDismissed = prop.wa_status === 'dismissed';
+      if (waStatusFilter === 'dismissed') {
+        if (!isDismissed) return false;
+      } else {
+        if (isDismissed) return false;
+        const ageDays = getPropertyWAAgeDays(prop);
+        const needsReconf = needsWAReconfirmation(prop, reconfirmDays);
+
+        if (waStatusFilter === 'new' && (prop.inL1 || prop.waRequestedAtMs)) return false;
+        if (waStatusFilter === 'requested' && (!prop.waRequestedAtMs || prop.inL1)) return false;
+        if (waStatusFilter === 'in_l1' && !prop.inL1) return false;
+        if (waStatusFilter === 'reconfirm' && !needsReconf) return false;
+
+        if (waDatePreset === '2d' && (ageDays === null || ageDays > 2)) return false;
+        if (waDatePreset === '7d' && (ageDays === null || ageDays > 7)) return false;
+        if (waDatePreset === 'over30' && (ageDays === null || ageDays < reconfirmDays)) return false;
+        if (waDatePreset === 'custom') {
+          const ts = Number(prop.waPublishedAtMs || prop.capturedAtMs || prop.created_at || 0);
+          if (waDateFrom) {
+            const fromMs = new Date(`${waDateFrom}T00:00:00`).getTime();
+            if (!ts || ts < fromMs) return false;
+          }
+          if (waDateTo) {
+            const toMs = new Date(`${waDateTo}T23:59:59.999`).getTime();
+            if (!ts || ts > toMs) return false;
+          }
+        }
+      }
+
+      if (waSelectedGroup !== 'all') {
+        const seenInGroup =
+          prop.waGroupJid === waSelectedGroup ||
+          (Array.isArray(prop.waGroupsSeen) && prop.waGroupsSeen.some((g) => g.jid === waSelectedGroup));
+        if (!seenInGroup) return false;
+      }
+
+      if (!searchTerm.trim()) return true;
+      const loc = typeof prop.location === 'string' ? prop.location : (prop.location?.name || '');
+      const haystack = `${prop.title || ''} ${prop.description || ''} ${prop.public_id || ''} ${loc} ${prop.waGroupName || ''} ${prop.agentName || ''} ${prop.agentPhone || ''}`
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .toLowerCase();
+      return haystack.includes(
+        searchTerm.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      );
+    });
+
+  $: waActiveStore = $propertiesWAStore.filter((p) => p.wa_status !== 'dismissed');
+  $: waTotalCount = waActiveStore.length;
+  $: waNewCount = waActiveStore.filter((p) => !p.inL1 && !p.waRequestedAtMs).length;
+  $: waRequestedCount = waActiveStore.filter((p) => Boolean(p.waRequestedAtMs) && !p.inL1).length;
+  $: waInL1Count = waActiveStore.filter((p) => Boolean(p.inL1)).length;
+  $: waReconfirmCount = waActiveStore.filter((p) => needsWAReconfirmation(p, reconfirmDays)).length;
+  $: waDismissedCount = $propertiesWAStore.filter((p) => p.wa_status === 'dismissed').length;
+  $: waEnabledGroupsCount = ($waGroupSettingsStore?.enabledGroups || []).filter((g) => g.enabled).length;
+
   function seleProperty(prop: Property) {
     const idToUse = prop.public_id || prop.id || prop.clavePropiedad || prop.claveEB || prop.claveMH;
     if (idToUse) {
@@ -187,12 +280,106 @@
     if (!id || busyPropId) return;
     busyPropId = id;
     try {
-      await returnL1ToEB(prop);
-      notifications.info(`↩️ ${id} regresó a L2 y se quitó de L1.`, 4500);
+      if (prop.fromPropertiesWA) {
+        await returnL1ToWA(prop);
+        notifications.info(`↩️ ${id} regresó a L2 Grupos WA y se quitó de L1.`, 4500);
+      } else {
+        await returnL1ToEB(prop);
+        notifications.info(`↩️ ${id} regresó a L2 y se quitó de L1.`, 4500);
+      }
     } catch (err: any) {
       notifications.error(err?.message || 'No se pudo regresar a L2.', 5000);
     } finally {
       busyPropId = '';
+    }
+  }
+
+  async function handleWaGroupColleagueWA(prop: Property, mode: 'wa1' | 'wa2') {
+    if (!prop.agentPhone) {
+      notifications.error('Esta propiedad no trae número de teléfono del colega.', 4500);
+      return;
+    }
+    try {
+      await sendWaColleagueWhatsApp(prop, mode, prop.agentPhone);
+      notifications.success(
+        mode === 'wa1'
+          ? `📲 WhatsApp abierto con ${prop.agentName || 'colega'} (${prop.waGroupName || 'Grupo WA'}).`
+          : `📲 WhatsApp de reconfirmación (> ${reconfirmDays}d) abierto.`,
+        4500
+      );
+    } catch (err: any) {
+      notifications.error(err?.message || 'Error al abrir WhatsApp.', 5000);
+    }
+  }
+
+  async function handleMoveWAToL1(prop: Property) {
+    const id = String(prop.public_id || prop.id || '');
+    if (!id || busyPropId) return;
+    busyPropId = id;
+    try {
+      await moveWAToL1(prop);
+      notifications.success(`✅ ${id} pasó a L1 como No Publicada (marca de agua "En L1" en L2 WA).`, 5000);
+    } catch (err: any) {
+      notifications.error(err?.message || 'No se pudo mover a L1.', 5000);
+    } finally {
+      busyPropId = '';
+    }
+  }
+
+  async function handleDismissWA(prop: Property) {
+    const id = String(prop.public_id || prop.id || '');
+    if (!id || busyPropId) return;
+    busyPropId = id;
+    try {
+      await dismissWAProperty(prop);
+      notifications.info(`🗑️ ${id} movida a Descartadas.`, 3500);
+    } catch (err: any) {
+      notifications.error(err?.message || 'No se pudo descartar.', 4500);
+    } finally {
+      busyPropId = '';
+    }
+  }
+
+  async function handleRestoreWA(prop: Property) {
+    const id = String(prop.public_id || prop.id || '');
+    if (!id || busyPropId) return;
+    busyPropId = id;
+    try {
+      await restoreWAProperty(prop);
+      notifications.success(`♻️ ${id} restaurada a L2 Grupos WA.`, 3500);
+    } catch (err: any) {
+      notifications.error(err?.message || 'No se pudo restaurar.', 4500);
+    } finally {
+      busyPropId = '';
+    }
+  }
+
+  async function handleSyncWaGroups() {
+    if (isSyncingWA) return;
+    isSyncingWA = true;
+    try {
+      const res = await fetch('/api/wa-groups/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || data?.message || `Error HTTP ${res.status}`);
+      }
+      if (data.scannedGroups === 0) {
+        notifications.info(data.message || 'Configura primero tus grupos de WhatsApp habilitados.', 5000);
+        waConfigModalOpen = true;
+      } else {
+        notifications.success(
+          `✅ Sincronización WA lista: ${data.created || 0} nuevas, ${data.merged || 0} duplicadas, ${data.skipped || 0} descartadas (${data.scannedGroups} grupo(s)).`,
+          6000
+        );
+      }
+    } catch (err: any) {
+      notifications.error(err?.message || 'No se pudo sincronizar grupos de WhatsApp.', 5000);
+    } finally {
+      isSyncingWA = false;
     }
   }
 
@@ -229,6 +416,16 @@
             on:click={() => (activeList = 'L2')}
           >
             L2 · Bolsa EB <span class="tab-badge">{ebTotalCount}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeList === 'L2_WA'}
+            class="list-switch-btn list-switch-btn--wa"
+            class:active={activeList === 'L2_WA'}
+            on:click={() => (activeList = 'L2_WA')}
+          >
+            L2 · Grupos WA <span class="tab-badge">{waTotalCount}</span>
           </button>
         </div>
         <div class="header-actions-group">
@@ -299,7 +496,7 @@
           ⏸ En pausa <span class="tab-badge">{pausedCount}</span>
         </button>
       </div>
-      {:else}
+      {:else if activeList === 'L2'}
       <!-- Controles exclusivos de L2 (propertiesEB) -->
       <div class="source-tabs">
         <button class="source-tab" class:active={ebStatusFilter === 'all'} on:click={() => (ebStatusFilter = 'all')}>
@@ -340,6 +537,61 @@
           días
         </label>
       </div>
+      {:else}
+      <!-- Controles exclusivos de L2 (propertiesWA - Grupos WhatsApp) -->
+      <div class="source-tabs">
+        <button class="source-tab" class:active={waStatusFilter === 'all'} on:click={() => (waStatusFilter = 'all')}>
+          Todas WA <span class="tab-badge">{waTotalCount}</span>
+        </button>
+        <button class="source-tab" class:active={waStatusFilter === 'new'} on:click={() => (waStatusFilter = 'new')}>
+          Nuevas <span class="tab-badge">{waNewCount}</span>
+        </button>
+        <button class="source-tab" class:active={waStatusFilter === 'requested'} on:click={() => (waStatusFilter = 'requested')}>
+          📩 Solicitadas <span class="tab-badge">{waRequestedCount}</span>
+        </button>
+        <button class="source-tab" class:active={waStatusFilter === 'in_l1'} on:click={() => (waStatusFilter = 'in_l1')}>
+          ✅ En L1 <span class="tab-badge">{waInL1Count}</span>
+        </button>
+        <button class="source-tab paused-tab" class:active={waStatusFilter === 'reconfirm'} on:click={() => (waStatusFilter = 'reconfirm')}>
+          ⚠️ +{reconfirmDays}d Reconfirmar <span class="tab-badge">{waReconfirmCount}</span>
+        </button>
+        {#if waDismissedCount > 0}
+          <button class="source-tab notpub-tab" class:active={waStatusFilter === 'dismissed'} on:click={() => (waStatusFilter = 'dismissed')}>
+            🗑️ Descartadas <span class="tab-badge">{waDismissedCount}</span>
+          </button>
+        {/if}
+      </div>
+
+      <div class="eb-date-bar">
+        <div class="eb-date-presets">
+          <button type="button" class="eb-mini-chip wa-chip" class:active={waDatePreset === 'all'} on:click={() => (waDatePreset = 'all')}>Cualquier fecha</button>
+          <button type="button" class="eb-mini-chip wa-chip" class:active={waDatePreset === '2d'} on:click={() => (waDatePreset = '2d')}>Últimos 2 días</button>
+          <button type="button" class="eb-mini-chip wa-chip" class:active={waDatePreset === '7d'} on:click={() => (waDatePreset = '7d')}>Últimos 7 días</button>
+          <button type="button" class="eb-mini-chip wa-chip" class:active={waDatePreset === 'over30'} on:click={() => (waDatePreset = 'over30')}>+{reconfirmDays} días</button>
+          <button type="button" class="eb-mini-chip wa-chip" class:active={waDatePreset === 'custom'} on:click={() => (waDatePreset = 'custom')}>Rango</button>
+        </div>
+        {#if waDatePreset === 'custom'}
+          <div class="eb-date-inputs">
+            <input type="date" bind:value={waDateFrom} aria-label="Desde" />
+            <span>a</span>
+            <input type="date" bind:value={waDateTo} aria-label="Hasta" />
+          </div>
+        {/if}
+        {#if waAvailableGroups.length > 0}
+          <select bind:value={waSelectedGroup} class="wa-group-filter" aria-label="Filtrar por grupo WA">
+            <option value="all">Todos los grupos ({waAvailableGroups.length})</option>
+            {#each waAvailableGroups as grp}
+              <option value={grp.jid}>{grp.name}</option>
+            {/each}
+          </select>
+        {/if}
+        <button type="button" class="wa-toolbar-btn" on:click={() => (waConfigModalOpen = true)}>
+          ⚙️ Configurar Grupos ({waEnabledGroupsCount})
+        </button>
+        <button type="button" class="wa-toolbar-btn wa-toolbar-btn--sync" disabled={isSyncingWA} on:click={handleSyncWaGroups}>
+          {isSyncingWA ? '⏳ Sincronizando...' : '🔄 Sincronizar ahora'}
+        </button>
+      </div>
       {/if}
 
       <div class="title__inter">
@@ -359,9 +611,15 @@
             >
               <CardProperty property={prop} />
             </div>
-            {#if prop.fromPropertiesEB}
+            {#if prop.fromPropertiesEB || prop.fromPropertiesWA}
               <div class="eb-card-footer">
-                <span class="eb-card-meta">🏢 {prop.agencyName || 'Bolsa EB'}</span>
+                <span class="eb-card-meta">
+                  {#if prop.fromPropertiesWA}
+                    💬 {prop.waGroupName || 'Grupo WA'}
+                  {:else}
+                    🏢 {prop.agencyName || 'Bolsa EB'}
+                  {/if}
+                </span>
                 <button
                   type="button"
                   class="eb-act-btn eb-act-return"
@@ -379,7 +637,7 @@
           </div>
         {/each}  
       </div>
-    {:else}
+    {:else if activeList === 'L2'}
       <div class="card__container">
         {#each filteredEBProperties as prop (prop.public_id || prop.id)}
           {@const needsReconf = needsEBReconfirmation(prop, reconfirmDays)}
@@ -452,6 +710,118 @@
           </div>
         {/each}
       </div>
+    {:else}
+      <div class="card__container">
+        {#each filteredWAProperties as prop (prop.public_id || prop.id)}
+          {@const needsReconf = needsWAReconfirmation(prop, reconfirmDays)}
+          {@const extraGroupsCount = Array.isArray(prop.waGroupsSeen) && prop.waGroupsSeen.length > 1 ? prop.waGroupsSeen.length - 1 : 0}
+          <div class="l2-card-wrapper">
+            <div class="card__prop"
+              on:click={() => seleProperty(prop)}
+              on:keydown={(e) => e.key === 'Enter' && seleProperty(prop)}
+              role="button"
+              tabindex="0"
+            >
+              <CardProperty property={prop} showEbBadges={true} {reconfirmDays} />
+            </div>
+            <div class="eb-card-footer wa-card-footer">
+              <div class="eb-card-meta-row">
+                <span class="eb-card-meta" title="{prop.waGroupName || ''} · {prop.agentName || ''} · {prop.agentPhone || ''}">
+                  💬 {prop.waGroupName || 'Grupo WA'}{#if extraGroupsCount > 0} (+{extraGroupsCount}){/if}
+                </span>
+                {#if prop.waPublishedAtMs || prop.capturedAtMs}
+                  <span class="eb-card-date">{formatShortDate(prop.waPublishedAtMs || prop.capturedAtMs)}</span>
+                {/if}
+              </div>
+              <div class="eb-card-meta-row">
+                <span class="eb-card-meta" title="{prop.agentName || ''} · {prop.agentPhone || ''}">
+                  👤 {prop.agentName || 'Colega'}{prop.agentPhone ? ` · ${prop.agentPhone}` : ''}
+                </span>
+                <div class="wa-chips-inline">
+                  {#if prop.waContentType === 'flyer'}
+                    <span class="wa-mini-badge">🖼️ Flyer</span>
+                  {/if}
+                  {#if prop.ebMatchId}
+                    <span class="wa-mini-badge wa-mini-badge--eb">🔗 {prop.ebMatchId}</span>
+                  {/if}
+                </div>
+              </div>
+              <div class="eb-card-actions">
+                <button
+                  type="button"
+                  class="eb-act-btn eb-act-wa"
+                  on:click|stopPropagation={() => handleWaGroupColleagueWA(prop, 'wa1')}
+                  title="Enviar WA de disponibilidad y autorización al colega"
+                >
+                  <i class="fa-brands fa-whatsapp"></i>
+                  {prop.waRequestedAtMs ? `WA1 (${formatShortDate(prop.waRequestedAtMs)})` : 'WA 1'}
+                </button>
+                {#if needsReconf || prop.waRequestedAtMs}
+                  <button
+                    type="button"
+                    class="eb-act-btn"
+                    class:eb-act-warn={needsReconf}
+                    on:click|stopPropagation={() => handleWaGroupColleagueWA(prop, 'wa2')}
+                    title="Enviar WA de reconfirmación (> {reconfirmDays} días)"
+                  >
+                    WA 2
+                  </button>
+                {/if}
+                {#if prop.wa_status === 'dismissed'}
+                  <button
+                    type="button"
+                    class="eb-act-btn eb-act-l1"
+                    disabled={busyPropId === (prop.public_id || prop.id)}
+                    on:click|stopPropagation={() => handleRestoreWA(prop)}
+                  >
+                    ♻️ Restaurar
+                  </button>
+                {:else}
+                  {#if prop.inL1}
+                    <button
+                      type="button"
+                      class="eb-act-btn eb-act-return"
+                      disabled={busyPropId === (prop.public_id || prop.id)}
+                      on:click|stopPropagation={() => handleReturnToL2(prop)}
+                      title="Quitar de L1 y limpiar marca de agua en L2 WA"
+                    >
+                      ↩️ Regresar L2
+                    </button>
+                  {:else}
+                    <button
+                      type="button"
+                      class="eb-act-btn eb-act-l1"
+                      disabled={busyPropId === (prop.public_id || prop.id)}
+                      on:click|stopPropagation={() => handleMoveWAToL1(prop)}
+                      title="Copiar a L1 como No publicada (deja marca de agua en L2 WA)"
+                    >
+                      ➡️ Pasar L1
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="eb-act-btn wa-act-dismiss"
+                    disabled={busyPropId === (prop.public_id || prop.id)}
+                    on:click|stopPropagation={() => handleDismissWA(prop)}
+                    title="Descartar esta oferta de la vista L2 WA"
+                  >
+                    🗑️
+                  </button>
+                {/if}
+              </div>
+            </div>
+          </div>
+        {:else}
+          <div class="empty-state">
+            <p>
+              No hay propiedades en L2 (Grupos WA) con los criterios seleccionados.
+              {#if waEnabledGroupsCount === 0}
+                Configura tus grupos inmobiliarios y ejecuta "Sincronizar ahora".
+              {/if}
+            </p>
+          </div>
+        {/each}
+      </div>
     {/if}
     
   </div>
@@ -461,6 +831,11 @@
     property={phoneModalProp}
     mode={phoneModalMode}
     onClose={() => (phoneModalOpen = false)}
+  />
+
+  <WaGroupsConfigModal
+    open={waConfigModalOpen}
+    onClose={() => (waConfigModalOpen = false)}
   />
 
 
@@ -667,6 +1042,81 @@
 .list-switch-btn--eb.active {
   background: #0284c7;
   color: #ffffff;
+}
+
+.list-switch-btn--wa.active {
+  background: #059669;
+  color: #ffffff;
+}
+
+.eb-mini-chip.wa-chip.active {
+  background: #059669;
+  border-color: #34d399;
+}
+
+.wa-group-filter {
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 8px;
+  padding: 0.28rem 0.55rem;
+  font-size: 0.78rem;
+  max-width: 210px;
+}
+
+.wa-toolbar-btn {
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  border-radius: 8px;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wa-toolbar-btn--sync {
+  background: rgba(5, 150, 105, 0.25);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+}
+
+.wa-toolbar-btn--sync:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.wa-card-footer {
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.wa-chips-inline {
+  display: inline-flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.wa-mini-badge {
+  font-size: 0.66rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.18);
+  color: #6ee7b7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+
+.wa-mini-badge--eb {
+  background: rgba(2, 132, 199, 0.2);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.wa-act-dismiss {
+  flex: 0 0 auto;
+  padding: 0.28rem 0.45rem;
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
 }
 
 .source-tab.notpub-tab {

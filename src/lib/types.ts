@@ -195,7 +195,40 @@ export interface Property {
   movedFromEBAtMs?: number | null,
   waRequestedAtMs?: number | null,
   waReconfirmedAtMs?: number | null,
+  // Campos específicos de L2 (propertiesWA - Grupos de WhatsApp) y enlace bidireccional L2 <-> L1
+  waGroupJid?: string,
+  waGroupName?: string,
+  waGroupsSeen?: Array<{ jid: string; name: string; tsMs: number }>,
+  waMessageIds?: string[],
+  waMediaSha256s?: string[],
+  waRawText?: string,
+  waContentType?: 'flyer' | 'photo_text' | 'portal_link' | 'text_only' | string,
+  waSourceUrl?: string | null,
+  waPublishedAtMs?: number | null,
+  wa_status?: 'new' | 'requested' | 'in_l1' | 'dismissed' | string,
+  fromPropertiesWA?: boolean,
+  waSourceDocId?: string | null,
+  movedFromWAAtMs?: number | null,
+  ebMatchId?: string | null,
   [key: string]: any,
+}
+
+export interface WaGroupConfigItem {
+  jid: string;
+  name: string;
+  enabled: boolean;
+  participantCount?: number;
+  lastMessageTime?: string;
+  lastProcessedTsMs?: number;
+}
+
+export interface WaGroupSettings {
+  enabledGroups: WaGroupConfigItem[];
+  lookbackDays: number;
+  includeFacebookLinks?: boolean;
+  lastSyncAtMs?: number;
+  lastSyncSummary?: Record<string, any>;
+  updatedAtMs?: number;
 }
 
 export interface EbColleague {

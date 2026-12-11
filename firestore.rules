@@ -50,6 +50,33 @@ rules_version = '2';
 //   - updatedAt: timestamp | number (optional, supports serverTimestamp())
 //
 // ===============================================================
+// Assumed Data Model (Documented for /propertiesWA/{propertyId} & /wa_group_config/{docId})
+// ===============================================================
+//
+// Collection: propertiesWA/{propertyId}
+// Document ID: WhatsApp Group radar property ID
+// Purpose: L2 WhatsApp Group radar properties synced by /api/wa-groups/ingest & n8n
+//          and patched via ATAIR UI.
+// Common Fields (non-exhaustive; partial updates & serverTimestamp() supported):
+//   - inL1: bool (optional) - whether property is already promoted/present in L1 (/properties)
+//   - waRequestedAtMs: number (optional) - epoch ms when WhatsApp info was requested
+//   - waReconfirmedAtMs: number (optional) - epoch ms when WhatsApp availability was reconfirmed
+//   - wa_status: string (optional) - WhatsApp radar status
+//   - agentPhone: string (optional) - colleague WhatsApp/phone number
+//   - l1DocId: string (optional) - target L1 /properties document ID
+//   - movedToL1AtMs: number (optional) - epoch ms when promoted to L1
+//   - waGroupsSeen: list (optional) - WhatsApp groups where property was observed
+//   - updatedAt / createdAt: timestamp | number (optional, supports serverTimestamp())
+//
+// Collection: wa_group_config/{docId}
+// Document ID: Configuration key (e.g. settings) or sync cursor document ID
+// Purpose: WhatsApp group whitelist configuration (settings) and sync cursors
+//          read/written by ATAIR UI and n8n REST API.
+// Common Fields:
+//   - whitelist / groups: list | map (optional) - allowed WhatsApp group configuration
+//   - cursors / updatedAt: map | timestamp | number (optional, supports serverTimestamp())
+//
+// ===============================================================
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -163,6 +190,23 @@ service cloud.firestore {
     // Lectura y escritura abierta para reutilizar teléfonos de colegas (clave normalizada
     // inmobiliaria/asesor) entre propiedades L2 desde ATAIR y scripts de extracción.
     match /eb_colleagues/{colleagueId} {
+      allow read, write: if true;
+    }
+
+    // 💬 Radar WhatsApp Grupos L2 (propertiesWA):
+    // Lectura y escritura abierta (consistente con /propertiesEB y /eb_colleagues) para permitir
+    // sincronización desde /api/wa-groups/ingest y n8n, así como parches parciales desde ATAIR UI
+    // (inL1, waRequestedAtMs, waReconfirmedAtMs, wa_status, agentPhone, l1DocId, movedToL1AtMs,
+    // waGroupsSeen, etc.).
+    match /propertiesWA/{propertyId} {
+      allow read, write: if true;
+    }
+
+    // ⚙️ Configuración de Grupos WhatsApp (wa_group_config):
+    // Lectura y escritura abierta (consistente con /propertiesEB y /eb_colleagues) para
+    // gestionar la configuración de whitelist de grupos WhatsApp (settings) y cursores de
+    // sincronización leídos/escritos por ATAIR UI y n8n REST API.
+    match /wa_group_config/{docId} {
       allow read, write: if true;
     }
 

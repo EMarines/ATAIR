@@ -1,10 +1,18 @@
 <script lang="ts">
 	import '../styles/main.css';
 	import { db, isSandbox, currentProjectId } from '$lib/firebase_toggle';
-	import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
+	import { collection, doc, limit, onSnapshot, orderBy, query } from 'firebase/firestore';
 	import type { QuerySnapshot, DocumentData } from 'firebase/firestore';
-	import { contactsStore, binnaclesStore, propertiesStore, propertiesEBStore, ebColleaguesStore } from '$lib/stores/dataStore';
-	import type { Contact, Binnacle, Property, EbColleague } from '$types';
+	import {
+		contactsStore,
+		binnaclesStore,
+		propertiesStore,
+		propertiesEBStore,
+		propertiesWAStore,
+		waGroupSettingsStore,
+		ebColleaguesStore
+	} from '$lib/stores/dataStore';
+	import type { Contact, Binnacle, Property, EbColleague, WaGroupSettings } from '$types';
 	import { Navbar, Footer } from '$components';
 	import NotificationContainer from '$lib/components/NotificationContainer.svelte';
 	import WhatsappBroadcastMonitor from '$lib/components/WhatsappBroadcastMonitor.svelte';
@@ -205,6 +213,31 @@
 					ebColleaguesStore.set(cols);
 				},
 				(err) => console.warn('Listener eb_colleagues:', err)
+			)
+		);
+
+		unsubscribes.push(
+			onSnapshot(
+				collection(getDb(), 'propertiesWA'),
+				(snapshot: QuerySnapshot<DocumentData>) => {
+					const datos = snapshot.docs.map((d) => normalizeProperty(d.data(), d.id));
+					propertiesWAStore.set(datos);
+				},
+				(err) => console.warn('Listener propertiesWA:', err)
+			)
+		);
+
+		unsubscribes.push(
+			onSnapshot(
+				doc(getDb(), 'wa_group_config', 'settings'),
+				(snap) => {
+					if (snap.exists()) {
+						waGroupSettingsStore.set(snap.data() as WaGroupSettings);
+					} else {
+						waGroupSettingsStore.set(null);
+					}
+				},
+				(err) => console.warn('Listener wa_group_config:', err)
 			)
 		);
 	}
