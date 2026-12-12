@@ -20,8 +20,18 @@ import { getS3ColleagueNotice } from './propertyMatching';
 export type CopilotoExecutionType = 'call' | 'whatsapp' | 'e3_form';
 export type CopilotoSuggestedStage = 'NONE' | 'E2' | 'E3' | 'E4' | 'IN';
 
+export const CIA_MAX_WHATSAPP_MESSAGES = 10;
+export const CIA_WHATSAPP_MSG_MAX_CHARS = 600;
+export const CIA_NOTES_LOOKBACK_DAYS = 90;
+export const CIA_MAX_RECENT_NOTES = 10;
+export const CIA_NOTE_MAX_CHARS = 400;
+export const CIA_MAX_OTHER_TIMELINE_EVENTS = 10;
+
 export interface BinnacleSummary {
 	totalEntries: number;
+	recentWhatsAppMessages: string[];
+	recentNotes: string[];
+	notesLookbackDays: number;
 	recentTimeline: string[];
 	callsWithoutReply: number;
 	propertySendsWithoutReply: number;
@@ -122,14 +132,38 @@ const GEMINI_RESPONSE_SCHEMA = {
 	}
 };
 
+function normalizeTextForMatch(raw: unknown): string {
+	return String(raw ?? '')
+		.toLowerCase()
+		.normalize('NFD')
+		.replace(/[\u0300-\u036f]/g, '')
+		.trim();
+}
+
+function formatBinnacleTimestamp(ms: number): string {
+	if (!ms) return 'sin-fecha';
+	const parts = new Intl.DateTimeFormat('en-CA', {
+		timeZone: 'America/Chihuahua',
+		year: 'numeric',
+		month: '2-digit',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit',
+		hour12: false
+	}).formatToParts(new Date(ms));
+	const get = (t: string) => parts.find((p) => p.type === t)?.value || '00';
+	return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+}
+
 function parseBinnacleMs(entry: Binnacle): number {
 	const raw = entry as any;
 	return getContactCreatedAtMs(raw.date ?? raw.createdAt) ?? 0;
 }
 
 function isInboundEntry(entry: Binnacle): boolean {
-	const act = String(entry.action || '').toLowerCase();
-	if (act.includes('sin respuesta') || act.includes('no contestó') || act.includes('no contesto')) return false;
+	if (entry?.direction === 'inbound') return true;
+	const act = normalizeTextForMatch(entry.action);
+	if (act.includes('sin respuesta') || act.includes('no contesto')) return false;
 	return act.includes('whatsapp recibido') || act.includes('respuesta') || act.includes('inbound');
 }
 
@@ -146,6 +180,62 @@ function isPropertySendEntry(entry: Binnacle): boolean {
 		act.includes('propiedad enviada') ||
 		act.includes('propuesta enviada') ||
 		act.includes('enviada por whatsapp')
+	);
+}
+
+function isWhatsAppMessageEntry(entry: Binnacle): boolean {
+	const act = normalizeTextForMatch(entry.action);
+	const channel = normalizeTextForMatch(entry.channel);
+	if (
+		isPropertySendEntry(entry) &&
+		!act.includes('whatsapp') &&
+		entry.direction !== 'inbound' &&
+		entry.direction !== 'outbound'
+	) {
+		return false;
+	}
+	if (isCallEntry(entry) && !act.includes('whatsapp') && !act.includes('wa ')) {
+		return false;
+	}
+	return (
+		entry.direction === 'inbound' ||
+		entry.direction === 'outbound' ||
+		channel.includes('whatsapp') ||
+		act.includes('whatsapp') ||
+		act.includes('wa tras llamada') ||
+		act.includes('chequeo anti-saturacion') ||
+		act.includes('chequeo anti saturacion') ||
+		act.includes('chequeo trimestral') ||
+		act.includes('reactivacion') ||
+		act.includes('formulario e3') ||
+		act.includes('respuesta')
+	);
+}
+
+function isBinnacleNoteEntry(entry: Binnacle): boolean {
+	if (isWhatsAppMessageEntry(entry) || isPropertySendEntry(entry)) return false;
+	const raw = entry as any;
+	const body = String(entry.comment || entry.summary || raw.content || '').trim();
+	if (!body) return false;
+	const act = normalizeTextForMatch(entry.action || raw.type);
+	if (
+		act.includes('llamada sin respuesta') ||
+		act.includes('cambio de etapa') ||
+		act.includes('se agrego') ||
+		act.includes('contacto pausado') ||
+		act.includes('contacto inactivo') ||
+		act.includes('contacto reactivado')
+	) {
+		return false;
+	}
+	return (
+		act.includes('nota') ||
+		act.includes('comentario') ||
+		act.includes('observacion') ||
+		act.includes('llamada concretada') ||
+		act.includes('visita') ||
+		act.includes('cita') ||
+		act.includes('seguimiento')
 	);
 }
 
@@ -275,14 +365,78 @@ export function summarizeContactBinnacles(
 		Boolean(coldState?.lastStep2Ms) &&
 		(!lastInboundMs || lastInboundMs <= (coldState?.lastStep2Ms ?? 0));
 
-	const recentTimeline = sorted.slice(0, 15).map((item) => {
+	const whatsappEntries: Binnacle[] = [];
+	for (const item of sorted) {
+		if (whatsappEntries.length >= CIA_MAX_WHATSAPP_MESSAGES) break;
+		if (isWhatsAppMessageEntry(item)) whatsappEntries.push(item);
+	}
+
+	const recentWhatsAppMessages = whatsappEntries.map((item) => {
 		const raw = item as any;
 		const ms = parseBinnacleMs(item);
-		const dateStr = ms ? new Date(ms).toISOString().slice(0, 10) : 'sin-fecha';
-		const act = String(item.action || raw.type || 'Nota').trim();
-		const com = String(item.comment || raw.content || '').replace(/\s+/g, ' ').trim().slice(0, 140);
-		return `[${dateStr}] ${act}${com ? `: ${com}` : ''}`;
+		const act = String(item.action || raw.type || 'WhatsApp').replace(/:\s*$/, '').trim();
+		const body = String(item.comment || item.summary || raw.content || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, CIA_WHATSAPP_MSG_MAX_CHARS);
+		const dirLabel = isInboundEntry(item) ? 'CLIENTE → NOSOTROS' : 'NOSOTROS → CLIENTE';
+		return `[${formatBinnacleTimestamp(ms)}] ${dirLabel} (${act}): ${body || '(sin texto)'}`;
 	});
+
+	const allNoteEntries = sorted.filter(isBinnacleNoteEntry);
+	const notesCutoffMs = nowMs - CIA_NOTES_LOOKBACK_DAYS * 86_400_000;
+	const inWindowNotes = allNoteEntries
+		.filter((item) => {
+			const ms = parseBinnacleMs(item);
+			return ms > 0 && ms >= notesCutoffMs;
+		})
+		.slice(0, CIA_MAX_RECENT_NOTES);
+
+	const selectedNoteItems: { entry: Binnacle; isHistorical: boolean }[] = inWindowNotes.map((entry) => ({
+		entry,
+		isHistorical: false
+	}));
+
+	if (selectedNoteItems.length < 3) {
+		const inWindowSet = new Set<Binnacle>(inWindowNotes);
+		const olderNeeded = 3 - selectedNoteItems.length;
+		let addedOlder = 0;
+		for (const item of allNoteEntries) {
+			if (addedOlder >= olderNeeded) break;
+			if (inWindowSet.has(item)) continue;
+			selectedNoteItems.push({ entry: item, isHistorical: true });
+			addedOlder++;
+		}
+	}
+
+	const recentNotes = selectedNoteItems.map(({ entry, isHistorical }) => {
+		const raw = entry as any;
+		const ms = parseBinnacleMs(entry);
+		const act = String(entry.action || raw.type || 'Nota').replace(/:\s*$/, '').trim();
+		const body = String(entry.comment || entry.summary || raw.content || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, CIA_NOTE_MAX_CHARS);
+		return `[${formatBinnacleTimestamp(ms)}] ${act}${isHistorical ? ' (histórica)' : ''}: ${body}`;
+	});
+
+	const usedEntries = new Set<Binnacle>([
+		...whatsappEntries,
+		...selectedNoteItems.map((n) => n.entry)
+	]);
+	const recentTimeline = sorted
+		.filter((item) => !usedEntries.has(item))
+		.slice(0, CIA_MAX_OTHER_TIMELINE_EVENTS)
+		.map((item) => {
+			const raw = item as any;
+			const ms = parseBinnacleMs(item);
+			const act = String(item.action || raw.type || 'Actividad').replace(/:\s*$/, '').trim();
+			const com = String(item.comment || item.summary || raw.content || '')
+				.replace(/\s+/g, ' ')
+				.trim()
+				.slice(0, 180);
+			return `[${formatBinnacleTimestamp(ms)}] ${act}${com ? `: ${com}` : ''}`;
+		});
 
 	const shouldSuggestE3Drop =
 		(candidate.stage === 'E1' || candidate.stage === 'E2') &&
@@ -299,6 +453,9 @@ export function summarizeContactBinnacles(
 
 	return {
 		totalEntries: sorted.length,
+		recentWhatsAppMessages,
+		recentNotes,
+		notesLookbackDays: CIA_NOTES_LOOKBACK_DAYS,
 		recentTimeline,
 		callsWithoutReply,
 		propertySendsWithoutReply,
@@ -972,7 +1129,9 @@ DATOS DEL LEAD:
 - Propiedad de interés inicial: ${candidate.propCont || 'No especificada'}
 - Tipo buscado: ${candidate.selecTP || 'No especificado'} | Presupuesto: ${candidate.budget > 0 ? `$${candidate.budget.toLocaleString('es-MX')}` : candidate.rangeProp || 'No especificado'}
 - Zonas: ${candidate.locaProperty.join(', ') || 'No especificadas'}
-- Notas ficha: ${candidate.notes || 'Sin notas'}
+
+OBSERVACIONES FIJAS DEL CONTACTO (NOTA FIJA — PRIORIDAD ALTA):
+${candidate.notes || 'Sin observaciones fijas registradas.'}
 
 MÉTRICAS DE BITÁCORA DESDE ÚLTIMA RESPUESTA:
 - Llamadas sin respuesta: ${summary.callsWithoutReply}
@@ -980,8 +1139,14 @@ MÉTRICAS DE BITÁCORA DESDE ÚLTIMA RESPUESTA:
 - Días desde último toque: ${summary.daysSinceLastTouch ?? 'Sin registro'} (${summary.hoursSinceLastTouch ?? 'Sin registro'}h)
 - ¿Cumple criterio de caída a E3?: ${summary.shouldSuggestE3Drop ? 'SÍ' : 'NO'}
 
-ÚLTIMOS REGISTROS DE BITÁCORA (más reciente primero):
-${summary.recentTimeline.length > 0 ? summary.recentTimeline.join('\n') : 'Sin registros previos en bitácora.'}
+ÚLTIMOS MENSAJES DE WHATSAPP (HASTA ${CIA_MAX_WHATSAPP_MESSAGES}, ENVIADOS Y RECIBIDOS — MÁS RECIENTE PRIMERO):
+${summary.recentWhatsAppMessages.length > 0 ? summary.recentWhatsAppMessages.join('\n') : 'Sin mensajes de WhatsApp registrados en bitácora.'}
+
+NOTAS DE BITÁCORA (ÚLTIMOS ${summary.notesLookbackDays} DÍAS + HISTÓRICAS CLAVE):
+${summary.recentNotes.length > 0 ? summary.recentNotes.join('\n') : 'Sin notas registradas en bitácora.'}
+
+OTRA ACTIVIDAD RECIENTE (PROPIEDADES ENVIADAS, LLAMADAS Y CAMBIOS DE ETAPA):
+${summary.recentTimeline.length > 0 ? summary.recentTimeline.join('\n') : 'Sin otra actividad reciente.'}
 
 PROPIEDADES COMPATIBLES / RECOMENDADAS (para E4 o E1 >10d):
 ${propsText}
@@ -991,6 +1156,9 @@ ${summary.coldStep === 'step1_check' ? 'NO INCLUIR EN PASO 1 (reservar para Paso
 
 INSTRUCCIONES DE SALIDA:
 - Sé concreto, natural y directo (español de México).
+- PROHIBIDO REPETIR MENSAJES YA ENVIADOS: revisa la sección "ÚLTIMOS MENSAJES DE WHATSAPP"; nunca redactes un whatsappDraft igual ni casi idéntico a un mensaje previo (NOSOTROS → CLIENTE). Si ya se intentó un enfoque parecido sin respuesta, cambia el ángulo y la redacción.
+- RESPETA OBSERVACIONES FIJAS Y NOTAS: si la NOTA FIJA o las notas de bitácora muestran una preferencia clave (por ejemplo, tipo de inmueble distinto al campo estructurado, requisitos familiares o restricciones), refléjalo explícitamente en "why", "action" y "whatsappDraft".
+- CONTINUIDAD CONVERSACIONAL: si el cliente respondió en "ÚLTIMOS MENSAJES DE WHATSAPP" (CLIENTE → NOSOTROS), responde directamente a lo último que comentó.
 - En whatsappDraft: tono cercano, profesional, sin hashtags; si el paso es Paso 1 (>180d) NO incluyas ningún URL ni link; si hay links requeridos (PROPIEDADES o LINK HERRAMIENTA DE BÚSQUEDA en Paso 2 / E3), inclúyelos literalmente sin modificarlos.${s3NoticePrompt ? '\n- Aviso obligatorio de sinergia S3: incluye claramente en el texto que ' + (s3NoticePrompt.includes('algunas') ? 'algunas de estas propiedades son de compañeros con quienes hacemos sinergia.' : 'la(s) propiedad(es) S3 son de compañeros con quienes hacemos sinergia.') : ''}
 - Si etapa es E1 o E2 y "¿Cumple criterio de caída a E3?" es SÍ (y NO es Paso 1 >180d), pon suggestedStageChange="E3" y explícalo en "why".`;
 }
@@ -1028,7 +1196,7 @@ export async function analyzeCandidateWithGemini(
 		try {
 			const genConfig: Record<string, any> = {
 				temperature: 0.35,
-				maxOutputTokens: 700,
+				maxOutputTokens: 900,
 				responseMimeType: 'application/json',
 				responseSchema: GEMINI_RESPONSE_SCHEMA
 			};

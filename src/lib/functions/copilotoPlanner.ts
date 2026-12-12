@@ -901,6 +901,11 @@ function buildCandidateRecord(
 		Boolean(extra?.isColdOver180Days) ||
 		Boolean(extra?.isPausedCheckIn) ||
 		Boolean(extra?.isE4SaturationCheckIn);
+	const mergedFixedNotes = Array.from(
+		new Set(
+			[String(contact.notes || '').trim(), String(contact.comContact || '').trim()].filter(Boolean)
+		)
+	).join(' | ');
 	return {
 		contactId,
 		name: contact.name || '',
@@ -922,7 +927,7 @@ function buildCandidateRecord(
 		modePay: String(contact.modePay || '').trim(),
 		locaProperty: Array.isArray(contact.locaProperty) ? contact.locaProperty : [],
 		tagsProperty: Array.isArray(contact.tagsProperty) ? contact.tagsProperty : [],
-		notes: String(contact.notes || contact.comContact || '').trim(),
+		notes: mergedFixedNotes,
 		matchedProperties,
 		isE1Over10Days: extra?.isE1Over10Days,
 		e1Step: extra?.e1Step,
