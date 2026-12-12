@@ -40,13 +40,20 @@ export const POST: RequestHandler = async ({ request, fetch }) => {
 				let contactBinnacles: Binnacle[] = [];
 				if (candidate?.contactId) {
 					try {
-						const snap = await getDocs(
-							query(collection(db, 'binnacles'), where('to', '==', candidate.contactId))
-						);
-						contactBinnacles = snap.docs.map((docSnap) => ({
-							id: docSnap.id,
-							...(docSnap.data() as Record<string, any>)
-						})) as Binnacle[];
+						const [toSnap, contactIdSnap] = await Promise.all([
+							getDocs(query(collection(db, 'binnacles'), where('to', '==', candidate.contactId))),
+							getDocs(
+								query(collection(db, 'binnacles'), where('contactId', '==', candidate.contactId))
+							)
+						]);
+						const mergedMap = new Map<string, Binnacle>();
+						for (const docSnap of [...toSnap.docs, ...contactIdSnap.docs]) {
+							mergedMap.set(docSnap.id, {
+								id: docSnap.id,
+								...(docSnap.data() as Record<string, any>)
+							} as Binnacle);
+						}
+						contactBinnacles = Array.from(mergedMap.values());
 					} catch (binnErr) {
 						console.warn(`[Copiloto Analyze] Error leyendo bitácora de ${candidate.contactId}:`, binnErr);
 					}
