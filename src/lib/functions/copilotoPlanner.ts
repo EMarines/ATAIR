@@ -1112,9 +1112,9 @@ export function planCopilotoCandidates(
 				activity.unansweredPropertySendRounds >= E4_MAX_UNANSWERED_SEND_ROUNDS;
 
 			if (isE4Saturated) {
+				// Un envío posterior sin respuesta del lead NO debe reiniciar el chequeo anti-saturación ni repetirlo
 				const alreadySentCheckIn =
 					activity.lastE4SaturationCheckInMs !== null &&
-					activity.lastE4SaturationCheckInMs >= (activity.lastPropertySendMs ?? 0) &&
 					activity.lastInboundMs <= activity.lastE4SaturationCheckInMs;
 				if (alreadySentCheckIn && activity.lastE4SaturationCheckInMs !== null) {
 					const elapsedSinceCheckIn = nowMs - activity.lastE4SaturationCheckInMs;
