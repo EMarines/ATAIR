@@ -60,9 +60,43 @@
   let phoneModalProp: Property | null = null;
   let phoneModalMode: 'wa1' | 'wa2' = 'wa1';
 
+  function parsePropDateMs(raw: any): number {
+    if (!raw) return 0;
+    if (typeof raw === 'number') {
+      if (!Number.isFinite(raw) || raw <= 0) return 0;
+      return raw < 1e11 ? raw * 1000 : raw;
+    }
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (!trimmed) return 0;
+      if (/^\d+(\.\d+)?$/.test(trimmed)) {
+        const n = Number(trimmed);
+        return Number.isFinite(n) && n > 0 ? (n < 1e11 ? n * 1000 : n) : 0;
+      }
+      const parsed = Date.parse(trimmed);
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    if (typeof raw === 'object') {
+      if (typeof raw.toMillis === 'function') return raw.toMillis() || 0;
+      if (typeof raw._seconds === 'number') return raw._seconds * 1000;
+      if (typeof raw.seconds === 'number') return raw.seconds * 1000;
+    }
+    return 0;
+  }
+
+  function getPropertyDateMs(prop: Property): number {
+    const raw = prop as any;
+    const candidates = [raw?.updated_at, raw?.created_at, raw?.updatedAt, raw?.createdAt];
+    for (const c of candidates) {
+      const ms = parsePropDateMs(c);
+      if (ms > 0) return ms;
+    }
+    return 0;
+  }
+
   // Filtrado reactivo L1 (properties)
   $: filteredProperties = [...$propertiesStore]
-    .sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0))
+    .sort((a, b) => getPropertyDateMs(b) - getPropertyDateMs(a))
     .filter((prop) => {
       const statusKey = resolvePropertyStatusKey(prop);
       const propNotPub = statusKey === 'not_published';
