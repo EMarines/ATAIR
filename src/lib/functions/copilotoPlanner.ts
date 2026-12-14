@@ -831,13 +831,14 @@ function isNonBuyerRoleOrInvalidPhone(contact: Contact): boolean {
 		typeLower.includes('inmobiliaria') ||
 		typeLower.includes('colaborador') ||
 		typeLower.includes('asesor') ||
+		typeLower.includes('inversionista') ||
 		typeLower.includes('otro')
 	) {
 		return true;
 	}
 
 	const stage = normalizeStage(contact.contactStage);
-	if (stage === 5 || stage === 6 || stage === 'OW' || stage === 'A1' || stage === 'A2' || stage === 'NA') return true;
+	if (stage === 5 || stage === 6 || stage === 'OW' || stage === 'A1' || stage === 'A2' || stage === 'NA' || stage === 'INV') return true;
 
 	const cleanPhone = String(contact.telephon || '').replace(/\D/g, '');
 	return cleanPhone.length < 10;
@@ -857,10 +858,10 @@ function isProtectedOrNonBuyer(contact: Contact): boolean {
 	if (isNonBuyerRoleOrInvalidPhone(contact)) return true;
 
 	const stage = normalizeStage(contact.contactStage);
-	if (stage === 'PAU' || stage === 'IN' || stage === 'NA') return true;
+	if (stage === 'PAU' || stage === 'IN' || stage === 'NA' || stage === 'INV') return true;
 
 	const badge = getContactBadgeInfo(contact);
-	if (badge.isAgent || badge.isOther || badge.text.startsWith('A') || badge.text === 'PAU' || badge.text === 'IN' || badge.text === 'NA') return true;
+	if (badge.isAgent || badge.isOther || badge.isInvestor || badge.text.startsWith('A') || badge.text === 'PAU' || badge.text === 'IN' || badge.text === 'NA' || badge.text === 'INV') return true;
 
 	return false;
 }

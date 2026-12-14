@@ -8,12 +8,48 @@
   // import { firebase } from '$lib/stores/firebaseStores';
 
   let searchTerm = "";
-  let roleFilter: 'all' | 'leads' | 'owners' | 'agents' | 'other' = 'all';
+  let roleFilter: 'all' | 'leads' | 'owners' | 'agents' | 'investors' | 'other' = 'all';
+  let typeFilter: string = 'all';
   $systStatus = "";
   let selectedContact: Contact | null = null;
   let isLoading = false;
 
-  import { getContactBadgeInfo } from '$lib/functions';
+  import { typeContacts } from '$lib/parameters';
+  import { getContactBadgeInfo, isInvestorContactType, isOtherContactType } from '$lib/functions';
+
+  function matchesContactTypeFilter(c: Contact, selectedType: string): boolean {
+    if (!selectedType || selectedType === 'all') return true;
+    const badge = getContactBadgeInfo(c);
+    const t = String(c.typeContact || c.contactType || '').trim().toLowerCase();
+
+    if (selectedType === 'Inversionista') {
+      return Boolean(badge.isInvestor || isInvestorContactType(t));
+    }
+    if (selectedType === 'Otro') {
+      return Boolean(badge.isOther || isOtherContactType(t) || badge.text === 'NA');
+    }
+    if (selectedType === 'Constructor') {
+      return t.includes('constructor');
+    }
+    if (selectedType === 'Agente Inmobiliario') {
+      return badge.isAgent && !t.includes('constructor');
+    }
+    if (selectedType === 'Vendedor') {
+      return !badge.isAgent && (t.includes('vendedor') || t.includes('propietario'));
+    }
+    if (selectedType === 'Arrendador') {
+      return !badge.isAgent && t.includes('arrendador');
+    }
+    if (selectedType === 'Arrendatario') {
+      return !badge.isAgent && !badge.isOwner && !badge.isOther && !badge.isInvestor &&
+        (t.includes('arrendatario') || t.includes('inquilino') || t === 'renta');
+    }
+    if (selectedType === 'Comprador') {
+      return !badge.isAgent && !badge.isOwner && !badge.isOther && !badge.isInvestor &&
+        (t === 'comprador' || t === 'cliente' || t === 'venta');
+    }
+    return t === selectedType.toLowerCase();
+  }
 
 
   // Función para generar un UUID
@@ -44,15 +80,20 @@
       return nameA.localeCompare(nameB);
     }) : [];
 
-  // Reactive statement para filtrar por categoría y término de búsqueda
+  // Reactive statement para filtrar por categoría, tipo y término de búsqueda
   $: contacts = sortedContacts.filter((c: Contact) => {
     if (!c) return false;
     const badge = getContactBadgeInfo(c);
 
-    if (roleFilter === 'agents' && !badge.isAgent) return false;
-    if (roleFilter === 'owners' && !badge.isOwner) return false;
-    if (roleFilter === 'other' && !badge.isOther && badge.text !== 'NA') return false;
-    if (roleFilter === 'leads' && (badge.isAgent || badge.isOwner || badge.isOther || badge.text === 'NA')) return false;
+    if (typeFilter !== 'all') {
+      if (!matchesContactTypeFilter(c, typeFilter)) return false;
+    } else {
+      if (roleFilter === 'agents' && !badge.isAgent) return false;
+      if (roleFilter === 'owners' && !badge.isOwner) return false;
+      if (roleFilter === 'investors' && !badge.isInvestor && !isInvestorContactType(c.typeContact || c.contactType)) return false;
+      if (roleFilter === 'other' && !badge.isOther && badge.text !== 'NA') return false;
+      if (roleFilter === 'leads' && (badge.isAgent || badge.isOwner || badge.isOther || badge.isInvestor || badge.text === 'NA' || badge.text === 'INV')) return false;
+    }
 
     if (!searchTerm.trim()) return true;
 
@@ -82,6 +123,23 @@
     const b = getContactBadgeInfo(c);
     return Boolean(b.isOther || b.text === 'NA');
   }).length;
+
+  $: investorCount = sortedContacts.filter((c) => {
+    const b = getContactBadgeInfo(c);
+    return Boolean(b.isInvestor || isInvestorContactType(c.typeContact || c.contactType));
+  }).length;
+
+  function selectRoleFilter(next: typeof roleFilter) {
+    roleFilter = next;
+    typeFilter = 'all';
+  }
+
+  function handleTypeFilterChange(e: Event) {
+    typeFilter = (e.currentTarget as HTMLSelectElement).value;
+    if (typeFilter !== 'all') {
+      roleFilter = 'all';
+    }
+  }
 
     //  Seleccionar y navegar al contacto
     function seleContact(cont: Contact) {
@@ -190,21 +248,35 @@
         </div>
 
         <div class="role-filter-bar">
-          <button type="button" class="role-chip" class:active={roleFilter === 'all'} on:click={() => (roleFilter = 'all')}>
+          <button type="button" class="role-chip" class:active={roleFilter === 'all' && typeFilter === 'all'} on:click={() => selectRoleFilter('all')}>
             Todos ({sortedContacts.length})
           </button>
-          <button type="button" class="role-chip" class:active={roleFilter === 'leads'} on:click={() => (roleFilter = 'leads')}>
+          <button type="button" class="role-chip" class:active={roleFilter === 'leads' && typeFilter === 'all'} on:click={() => selectRoleFilter('leads')}>
             Leads / Clientes
           </button>
-          <button type="button" class="role-chip" class:active={roleFilter === 'owners'} on:click={() => (roleFilter = 'owners')}>
+          <button type="button" class="role-chip" class:active={roleFilter === 'owners' && typeFilter === 'all'} on:click={() => selectRoleFilter('owners')}>
             Propietarios
           </button>
-          <button type="button" class="role-chip" class:active={roleFilter === 'agents'} on:click={() => (roleFilter = 'agents')}>
+          <button type="button" class="role-chip" class:active={roleFilter === 'agents' && typeFilter === 'all'} on:click={() => selectRoleFilter('agents')}>
             Agentes / Sinergia
           </button>
-          <button type="button" class="role-chip role-chip--other" class:active={roleFilter === 'other'} on:click={() => (roleFilter = 'other')}>
+          <button type="button" class="role-chip role-chip--investor" class:active={roleFilter === 'investors' && typeFilter === 'all'} on:click={() => selectRoleFilter('investors')}>
+            💼 Inversionistas ({investorCount})
+          </button>
+          <button type="button" class="role-chip role-chip--other" class:active={roleFilter === 'other' && typeFilter === 'all'} on:click={() => selectRoleFilter('other')}>
             🗂️ Otros ({otherCount})
           </button>
+          <select
+            class="type-filter-select"
+            aria-label="Filtrar por tipo de contacto"
+            value={typeFilter}
+            on:change={handleTypeFilterChange}
+          >
+            <option value="all">Tipo: Todos</option>
+            {#each typeContacts as t}
+              <option value={t}>Tipo: {t}</option>
+            {/each}
+          </select>
         </div>
       
         <div class="cards__container">
@@ -418,5 +490,26 @@
   .role-chip--other.active {
     background: #475569;
     border-color: #94a3b8;
+  }
+
+  .role-chip--investor.active {
+    background: #6d28d9;
+    border-color: #a78bfa;
+  }
+
+  .type-filter-select {
+    background: rgba(15, 23, 42, 0.75);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #e2e8f0;
+    border-radius: 999px;
+    padding: 0.32rem 0.85rem;
+    font-size: 0.8rem;
+    font-weight: 500;
+    cursor: pointer;
+    outline: none;
+  }
+
+  .type-filter-select:focus {
+    border-color: #a78bfa;
   }
 </style>

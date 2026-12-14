@@ -44,7 +44,8 @@
 		isPausedProperty,
 		isS3Property,
 		wasPropertySentToContact,
-		isOtherContactType
+		isOtherContactType,
+		isInvestorContactType
 	} from '$lib/functions';
 	import { resolvePropertyStatusKey } from '$lib/functions/propertyMatching';
 	import {
@@ -131,7 +132,7 @@
 					pausedAt: null,
 					reactivateAt: null,
 					lastResponse: nowMs,
-					...(needsStageReset ? { contactStage: 'Etapa 2 · Perfilamiento' } : {})
+					...(needsStageReset ? { contactStage: isInvestorContact ? 'INV' : 'Etapa 2 · Perfilamiento' } : {})
 				};
 				binnAction = 'Contacto reactivado: ';
 				binnComment = 'Confirmó que reinició búsqueda de inmueble. Reactivado en el embudo.';
@@ -229,8 +230,15 @@
 		(isOtherContactType(contact?.typeContact || contact?.contactType) ||
 			String(contact?.contactStage || '').trim().toUpperCase() === 'NA')
 	);
+	$: isInvestorContact = Boolean(
+		!isAgentContact &&
+		!isOwnerContact &&
+		!isOtherContact &&
+		(isInvestorContactType(contact?.typeContact || contact?.contactType) ||
+			String(contact?.contactStage || '').trim().toUpperCase() === 'INV')
+	);
 	$: isArrendatarioContact = Boolean(
-		!isAgentContact && !isOwnerContact && !isOtherContact && (
+		!isAgentContact && !isOwnerContact && !isOtherContact && !isInvestorContact && (
 			(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('arrendatario') ||
 			(contact?.typeContact || contact?.contactType || '').toLowerCase().includes('inquilino') ||
 			(contact as any)?.tipoOperacion === 'Renta' ||

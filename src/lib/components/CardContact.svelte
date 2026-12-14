@@ -2,7 +2,7 @@
 	import { toComaSep, toTele } from '$lib/functions/format';
 	import { formatDate } from '$lib/functions/dateFunctions';
 	import type { Contact } from '$types';
-	import { isOtherContactType } from '$lib/functions/contactBadge';
+	import { isOtherContactType, isInvestorContactType } from '$lib/functions/contactBadge';
 	import { onMount } from 'svelte';
 	import { contactsStore } from '$lib/stores/dataStore';
 
@@ -77,6 +77,14 @@
 		return isOtherContactType(type) || stageUpper === 'NA';
 	})();
 
+	$: isInvestor = (() => {
+		if (!cont || isAgent || isOwner || isOther) return false;
+		const raw = cont as any;
+		const type = (cont.typeContact || cont.contactType || raw.tipo || '').toLowerCase();
+		const stageUpper = String(cont.contactStage || '').trim().toUpperCase();
+		return isInvestorContactType(type) || stageUpper === 'INV';
+	})();
+
 	$: isArrendatario = (() => {
 		if (!cont || isAgent || isOwner || isOther) return false;
 		const raw = cont as any;
@@ -121,7 +129,7 @@
 </script>
 
 {#if isValidContact}
-	<div class="card" class:card--agent={isAgent} class:card--owner={isOwner} class:card--arrendatario={isArrendatario} class:card--other={isOther}>
+	<div class="card" class:card--agent={isAgent} class:card--owner={isOwner} class:card--arrendatario={isArrendatario} class:card--other={isOther} class:card--investor={isInvestor}>
 		<div class="card__infoHead">
 			<span class="date">Alta: {formatDate(cont.createdAt)}</span>
 		</div>
@@ -223,6 +231,10 @@
 
 	.card--other {
 		border-left: 3.5px solid #64748b;
+	}
+
+	.card--investor {
+		border-left: 3.5px solid #7c3aed;
 	}
 
 	.card--invalid {

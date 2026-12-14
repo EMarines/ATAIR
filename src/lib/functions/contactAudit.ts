@@ -2,6 +2,7 @@ import type { Contact } from '$lib/types';
 import {
 	getContactBadgeInfo,
 	getContactCreatedAtMs,
+	isInvestorContactType,
 	isStage4ForBroadcast,
 	isWithinMaxAgeYears,
 	normalizeStage,
@@ -22,6 +23,7 @@ export type ProtectedRole =
 	| 'agent'
 	| 'seller_or_landlord'
 	| 'tenant'
+	| 'investor'
 	| 'closed_or_post_sale';
 
 export type ColdSubFilter =
@@ -177,6 +179,10 @@ function resolveProtectedRole(
 		typeLower.includes('inquilino')
 	) {
 		return 'tenant';
+	}
+
+	if (badge.isInvestor || isInvestorContactType(typeLower) || stage === 'INV') {
+		return 'investor';
 	}
 
 	if (stage === 5 || stage === 6) {

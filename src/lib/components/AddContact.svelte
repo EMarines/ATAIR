@@ -39,7 +39,8 @@
 		normalizeStage,
 		toCanonicalStageLabel,
 		CANONICAL_STAGE_LABELS,
-		isOtherContactType
+		isOtherContactType,
+		isInvestorContactType
 	} from '$lib/functions/contactBadge';
 	import { buildSingleCopilotoCandidate, getChihuahuaDateKey } from '$lib/functions/copilotoPlanner';
 	import {
@@ -653,11 +654,13 @@
 			t.includes('colaborador') ||
 			t.includes('asesor') ||
 			t.includes('sinergia') ||
-			isOtherContactType(t)
+			isOtherContactType(t) ||
+			isInvestorContactType(t)
 		) {
 			return true;
 		}
-		if (normalizeStage(contactData.contactStage) === 'NA') return true;
+		const normStage = normalizeStage(contactData.contactStage);
+		if (normStage === 'NA' || normStage === 'INV') return true;
 		const proc = String(contactData.procedencia || '').trim().toUpperCase();
 		return proc === 'S1' || proc === 'S2' || proc === 'S3';
 	}
@@ -967,7 +970,9 @@
 					? 'OW'
 					: isOtherContactType(normalizedInitialType)
 						? 'NA'
-						: toCanonicalStageLabel(existingContact)
+						: isInvestorContactType(normalizedInitialType)
+							? 'INV'
+							: toCanonicalStageLabel(existingContact)
 		  }
 		: {
 				budget: 0, // Valor numérico por defecto
@@ -1004,6 +1009,7 @@
 
 	$: isOwnerType = isOwnerContactType(contact.typeContact);
 	$: isOtherType = isOtherContactType(contact.typeContact);
+	$: isInvestorType = isInvestorContactType(contact.typeContact);
 
 	$: isAgentType = Boolean(
 		contact.typeContact &&
@@ -1161,7 +1167,9 @@
 				? 'OW'
 				: isOtherType
 					? 'NA'
-					: toCanonicalStageLabel(contact.contactStage || CANONICAL_STAGE_LABELS[1]);
+					: isInvestorType
+						? 'INV'
+						: toCanonicalStageLabel(contact.contactStage || CANONICAL_STAGE_LABELS[1]);
 			const normalizedResolvedStage = normalizeStage(resolvedStage);
 			const isPausedStage = normalizedResolvedStage === 'PAU';
 			const isInactiveStage = normalizedResolvedStage === 'IN';
@@ -1708,6 +1716,11 @@
 							<div class="owner-stage-badge other-stage-badge" title="Contactos operativos sin etapa del embudo (NA)">
 								<span class="owner-stage-pill other-stage-pill">NA</span>
 								<span class="owner-stage-label">Otro · Sin etapa (NA)</span>
+							</div>
+						{:else if isInvestorType}
+							<div class="owner-stage-badge investor-stage-badge" title="Inversionista sin etapa del embudo (INV)">
+								<span class="owner-stage-pill investor-stage-pill">INV</span>
+								<span class="owner-stage-label">Inversionista · Sin etapa (INV)</span>
 							</div>
 						{:else}
 							<InputOptions
@@ -2262,5 +2275,15 @@
 
 	.other-stage-pill {
 		background: #64748b !important;
+	}
+
+	.investor-stage-badge {
+		background: rgba(124, 58, 237, 0.16);
+		border-color: rgba(167, 139, 250, 0.45);
+		color: #ddd6fe;
+	}
+
+	.investor-stage-pill {
+		background: #7c3aed !important;
 	}
 </style>

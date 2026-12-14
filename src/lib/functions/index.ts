@@ -126,7 +126,8 @@ export {
 	isStage4ForBroadcast,
 	isStage3Or4ForBroadcast,
 	isWithinMaxAgeYears,
-	isOtherContactType
+	isOtherContactType,
+	isInvestorContactType
 } from './contactBadge';
 export type { ContactBadgeInfo } from './contactBadge';
 export {

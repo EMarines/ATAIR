@@ -4,6 +4,7 @@ export interface ContactBadgeInfo {
 	isAgent: boolean;
 	isOwner?: boolean;
 	isOther?: boolean;
+	isInvestor?: boolean;
 	shape: 'circle' | 'square';
 	text: string;
 	color: string;
@@ -13,6 +14,11 @@ export interface ContactBadgeInfo {
 export function isOtherContactType(rawType: unknown): boolean {
 	const t = String(rawType || '').trim().toLowerCase();
 	return t === 'otro' || t === 'otros' || t.startsWith('otro ');
+}
+
+export function isInvestorContactType(rawType: unknown): boolean {
+	const t = String(rawType || '').trim().toLowerCase();
+	return t.includes('inversionista');
 }
 
 export const CANONICAL_STAGE_LABELS = {
@@ -31,6 +37,7 @@ export function normalizeStage(stage: any): number | string {
 		const s = stage.trim().toUpperCase();
 		if (!s) return 1;
 		if (s === 'NA') return 'NA';
+		if (s === 'INV' || s === 'INVERSIONISTA') return 'INV';
 		if (s === 'OW' || s === 'PROPIETARIO') return 'OW';
 		if (s === 'PAU' || s.includes('EN PAUSA') || s.includes('PAUSAD')) return 'PAU';
 		if (s === 'IN' || s.includes('INACTIVO')) return 'IN';
@@ -81,8 +88,9 @@ export function toCanonicalStageLabel(
 			return reason === 'pausado' ? CANONICAL_STAGE_LABELS.PAU : CANONICAL_STAGE_LABELS.IN;
 		}
 		const norm = normalizeStage(c.contactStage);
-		if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA') return String(norm);
+		if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA' || norm === 'INV') return String(norm);
 		if (isOtherContactType(c.typeContact || c.contactType)) return 'NA';
+		if (isInvestorContactType(c.typeContact || c.contactType)) return 'INV';
 		if (norm === 'PAU') return CANONICAL_STAGE_LABELS.PAU;
 		if (norm === 'IN') return CANONICAL_STAGE_LABELS.IN;
 		if (norm === 1 || norm === 2 || norm === 3 || norm === 4 || norm === 5 || norm === 6) {
@@ -92,7 +100,7 @@ export function toCanonicalStageLabel(
 	}
 
 	const norm = normalizeStage(contactOrStage);
-	if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA') return String(norm);
+	if (norm === 'OW' || norm === 'A1' || norm === 'A2' || norm === 'NA' || norm === 'INV') return String(norm);
 	if (norm === 'PAU') return CANONICAL_STAGE_LABELS.PAU;
 	if (norm === 'IN') return CANONICAL_STAGE_LABELS.IN;
 	if (norm === 1 || norm === 2 || norm === 3 || norm === 4 || norm === 5 || norm === 6) {
@@ -163,6 +171,19 @@ export function getContactBadgeInfo(cont: Contact | null | undefined): ContactBa
 			text: 'NA',
 			color: '#64748b',
 			tooltip: extra ? `Otro · ${extra} (Sin etapa)` : 'Otro · Sin etapa asignada (NA)'
+		};
+	}
+
+	// Inversionistas sin etapas del embudo (INV) y excluidos de difusiones por regla de negocio
+	const isInvestor = !isExplicitAgentType && (isInvestorContactType(type) || rawStageUpper === 'INV');
+	if (isInvestor) {
+		return {
+			isAgent: false,
+			isInvestor: true,
+			shape: 'square',
+			text: 'INV',
+			color: '#7c3aed',
+			tooltip: 'Inversionista (Sin etapa · Excluido de difusiones)'
 		};
 	}
 
@@ -275,6 +296,9 @@ export function getContactBadgeInfo(cont: Contact | null | undefined): ContactBa
 	if (normalizedStage === 'NA') {
 		return { isAgent: false, isOther: true, shape: 'square', text: 'NA', color: '#64748b', tooltip: 'Sin etapa asignada (NA)' };
 	}
+	if (normalizedStage === 'INV') {
+		return { isAgent: false, isInvestor: true, shape: 'square', text: 'INV', color: '#7c3aed', tooltip: 'Inversionista (Sin etapa · Excluido de difusiones)' };
+	}
 	switch (normalizedStage) {
 		case 2:
 			return { isAgent: false, shape: 'circle', text: 'E2', color: '#ff8844', tooltip: CANONICAL_STAGE_LABELS[2] };
@@ -297,7 +321,13 @@ function isEligibleLeadBase(cont: Contact | null | undefined): ContactBadgeInfo 
 
 	const raw = cont as any;
 	const type = String(cont.typeContact || cont.contactType || raw.tipo || '').toLowerCase();
-	if (type.includes('vendedor') || type.includes('propietario') || type.includes('arrendador') || isOtherContactType(type)) {
+	if (
+		type.includes('vendedor') ||
+		type.includes('propietario') ||
+		type.includes('arrendador') ||
+		isOtherContactType(type) ||
+		isInvestorContactType(type)
+	) {
 		return null;
 	}
 
@@ -305,7 +335,17 @@ function isEligibleLeadBase(cont: Contact | null | undefined): ContactBadgeInfo 
 	if (cleanPhone.length < 10) return null;
 
 	const badge = getContactBadgeInfo(cont);
-	if (badge.isAgent || badge.isOwner || badge.isOther || badge.text === 'OW' || badge.text === 'NA') return null;
+	if (
+		badge.isAgent ||
+		badge.isOwner ||
+		badge.isOther ||
+		badge.isInvestor ||
+		badge.text === 'OW' ||
+		badge.text === 'NA' ||
+		badge.text === 'INV'
+	) {
+		return null;
+	}
 
 	return badge;
 }
