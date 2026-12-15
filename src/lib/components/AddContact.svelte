@@ -961,7 +961,6 @@
 	let contact: Contact = existingContact
 		? {
 				...existingContact,
-				telephon: normalizePhoneDigits(existingContact.telephon),
 				company: (existingContact as any).company || (existingContact as any).inmobiliaria || '',
 				inmobiliaria: (existingContact as any).inmobiliaria || (existingContact as any).company || '',
 				operationalRole: (existingContact as any).operationalRole || '',
@@ -1035,7 +1034,7 @@
 				contact.typeContact = normalizeTypeContact(paramType);
 			}
 			if (paramPhone && (!contact.telephon || contact.telephon === '')) {
-				contact.telephon = normalizePhoneDigits(paramPhone);
+				contact.telephon = paramPhone;
 			}
 			contact = { ...contact };
 		}
@@ -1050,20 +1049,7 @@
 		});
 	}
 
-	function handleTelephonInput(event: CustomEvent<string | number | undefined>) {
-		const normalized = normalizePhoneDigits(event?.detail ?? contact.telephon);
-		if (contact.telephon !== normalized) {
-			contact.telephon = normalized;
-		}
-		if (camposModificados.telephon) {
-			validateField('telephon', normalized);
-		}
-	}
-
 	function handleBlur(field: keyof CamposValidados) {
-		if (field === 'telephon') {
-			contact.telephon = normalizePhoneDigits(contact.telephon);
-		}
 		if (field in camposModificados) {
 			camposModificados[field] = true;
 			validateField(field, contact[field]);
@@ -1124,7 +1110,6 @@
 			isSubmitting = true;
 
 			const normalizedTelephon = normalizePhoneDigits(contact.telephon);
-			contact.telephon = normalizedTelephon;
 
 			// Validar que los campos requeridos estén presentes
 			if (!contact.name || !normalizedTelephon) {
@@ -1140,6 +1125,9 @@
 				showAutoNotification(errorMessage, 'error');
 				return;
 			}
+
+			// Normalizar el valor solo al momento de guardar
+			contact.telephon = normalizedTelephon;
 
 			if (isAgentType) {
 				const isConstructor = (contact.typeContact || '').toLowerCase().includes('constructor');
@@ -1519,7 +1507,6 @@
 						identifier="telephon"
 						name="Teléfono *"
 						bind:value={contact.telephon}
-						on:input={handleTelephonInput}
 						on:blur={() => handleBlur('telephon')}
 					/>
 					{#if camposModificados.telephon && erroresFormulario.telephon}
