@@ -80,6 +80,55 @@
       return nameA.localeCompare(nameB);
     }) : [];
 
+  function extractPhoneDigits(c: Contact): string[] {
+    const raw = c as unknown as Record<string, unknown>;
+    return [c.telephon, raw.phone, raw.whatsapp, raw.tel]
+      .map((val) => String(val ?? '').replace(/\D/g, ''))
+      .filter((digits) => digits.length > 0);
+  }
+
+  function matchesSearchQuery(c: Contact, rawTerm: string): boolean {
+    const normTerm = rawTerm
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .trim();
+
+    if (!normTerm) return true;
+
+    const searchableText = [
+      c.name || '',
+      c.lastname || '',
+      c.operationalRole || '',
+      c.company || '',
+      c.inmobiliaria || '',
+      c.typeContact || '',
+      c.contactType || '',
+      c.email || '',
+      c.telephon || ''
+    ].join(' ')
+     .normalize("NFD")
+     .replace(/[\u0300-\u036f]/g, "")
+     .toLowerCase();
+
+    if (searchableText.includes(normTerm)) return true;
+
+    const queryDigits = normTerm.replace(/\D/g, '');
+    if (!queryDigits) return false;
+
+    const isPhoneLikeQuery = /^[\d\s+\-().]+$/.test(normTerm);
+    if (!isPhoneLikeQuery && queryDigits.length < 4) return false;
+
+    const candidateQueries = queryDigits.length > 10
+      ? [queryDigits, queryDigits.slice(-10)]
+      : [queryDigits];
+
+    const phoneDigits = extractPhoneDigits(c);
+    return phoneDigits.some((digits) =>
+      candidateQueries.some((q) => digits.includes(q))
+    );
+  }
+
   // Reactive statement para filtrar por categoría, tipo y término de búsqueda
   $: contacts = sortedContacts.filter((c: Contact) => {
     if (!c) return false;
@@ -95,28 +144,7 @@
       if (roleFilter === 'leads' && (badge.isAgent || badge.isOwner || badge.isOther || badge.isInvestor || badge.text === 'NA' || badge.text === 'INV')) return false;
     }
 
-    if (!searchTerm.trim()) return true;
-
-    const searchableText = [
-      c.name || '',
-      c.lastname || '',
-      c.operationalRole || '',
-      c.company || '',
-      c.inmobiliaria || '',
-      c.typeContact || '',
-      c.telephon || ''
-    ].join(' ')
-     .normalize("NFD")
-     .replace(/[\u0300-\u036f]/g, "")
-     .toLowerCase();
-
-    const normTerm = searchTerm
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      .trim();
-
-    return searchableText.includes(normTerm);
+    return matchesSearchQuery(c, searchTerm);
   });
 
   $: otherCount = sortedContacts.filter((c) => {
@@ -181,37 +209,6 @@
       goto(`/contact/${contactId}`);
     }
 
-    // Búsqueda de contactos
-    function searCont() {
-      if (!$contactsStore) return [];
-      
-      // Verificación específica para el contacto problemático
-      if (searchTerm.toLowerCase().includes('aabbcx') || searchTerm.toLowerCase().includes('zzzzz')) {
-        const specificContacts = sortedContacts.filter((contact: Contact) => 
-          contact.name?.toLowerCase() === 'aabbcx' || 
-          contact.lastname?.toLowerCase() === 'zzzzz'
-        );
-        
-        if (specificContacts.length > 0) {
-          console.log('Encontrados contactos específicos en búsqueda:', specificContacts);
-          return specificContacts;
-        }
-      }
-      
-      return contacts = sortedContacts.filter((contact: Contact) => {
-        if (!contact) return false;
-        
-        const searchableText = [
-          contact.name || '',
-          contact.lastname || ''
-        ].join(' ')
-         .normalize("NFD")
-         .replace(/[\u0300-\u036f]/g, "")
-         .toLowerCase();
-        
-        return searchableText.includes(searchTerm.toLowerCase());
-      });  
-    }
 
     // Añadir contacto - maneja el estado del formulario
     function addContact() {
@@ -244,7 +241,7 @@
           >
             Alta de Contacto
           </Button>
-          <Search bind:searchTerm on:input={searCont} on:keydown={()=>{}}/>
+          <Search bind:searchTerm placeHolder="Nombre o teléfono..." />
         </div>
 
         <div class="role-filter-bar">

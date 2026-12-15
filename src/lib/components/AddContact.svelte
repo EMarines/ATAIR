@@ -35,6 +35,7 @@
 	import { ranPrice } from '$lib/functions/rangeValue';
 	import { convertOperationEbFb } from '$lib/functions/converterEb-Fb';
 	import { getProposalUrl, ensureContactInProposalUrl } from '$lib/functions/urlUtils';
+	import { normalizePhoneDigits } from '$lib/functions/format';
 	import {
 		normalizeStage,
 		toCanonicalStageLabel,
@@ -57,7 +58,6 @@
 
 	// Validaciones
 	const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-	const PHONE_REGEX = /^\+?[\d\s-]{10,}$/;
 
 	interface ErroresFormulario {
 		name?: string;
@@ -961,6 +961,7 @@
 	let contact: Contact = existingContact
 		? {
 				...existingContact,
+				telephon: normalizePhoneDigits(existingContact.telephon),
 				company: (existingContact as any).company || (existingContact as any).inmobiliaria || '',
 				inmobiliaria: (existingContact as any).inmobiliaria || (existingContact as any).company || '',
 				operationalRole: (existingContact as any).operationalRole || '',
@@ -1034,7 +1035,7 @@
 				contact.typeContact = normalizeTypeContact(paramType);
 			}
 			if (paramPhone && (!contact.telephon || contact.telephon === '')) {
-				contact.telephon = paramPhone;
+				contact.telephon = normalizePhoneDigits(paramPhone);
 			}
 			contact = { ...contact };
 		}
@@ -1049,7 +1050,20 @@
 		});
 	}
 
+	function handleTelephonInput(event: CustomEvent<string | number | undefined>) {
+		const normalized = normalizePhoneDigits(event?.detail ?? contact.telephon);
+		if (contact.telephon !== normalized) {
+			contact.telephon = normalized;
+		}
+		if (camposModificados.telephon) {
+			validateField('telephon', normalized);
+		}
+	}
+
 	function handleBlur(field: keyof CamposValidados) {
+		if (field === 'telephon') {
+			contact.telephon = normalizePhoneDigits(contact.telephon);
+		}
 		if (field in camposModificados) {
 			camposModificados[field] = true;
 			validateField(field, contact[field]);
@@ -1070,13 +1084,15 @@
 					erroresFormulario.name = 'El nombre es muy corto';
 				}
 				break;
-			case 'telephon':
-				if (!value || !value.trim()) {
+			case 'telephon': {
+				const phoneDigits = normalizePhoneDigits(value);
+				if (!phoneDigits) {
 					erroresFormulario.telephon = 'El teléfono es requerido';
-				} else if (!PHONE_REGEX.test(value)) {
-					erroresFormulario.telephon = 'Formato de teléfono inválido';
+				} else if (phoneDigits.length < 10) {
+					erroresFormulario.telephon = 'El teléfono debe tener al menos 10 dígitos';
 				}
 				break;
+			}
 			case 'email':
 				if (!value || !value.trim()) {
 					erroresFormulario.email = 'El email es requerido';
@@ -1107,9 +1123,20 @@
 		try {
 			isSubmitting = true;
 
+			const normalizedTelephon = normalizePhoneDigits(contact.telephon);
+			contact.telephon = normalizedTelephon;
+
 			// Validar que los campos requeridos estén presentes
-			if (!contact.name || !contact.telephon) {
+			if (!contact.name || !normalizedTelephon) {
 				errorMessage = 'Nombre y teléfono son campos obligatorios';
+				showAutoNotification(errorMessage, 'error');
+				return;
+			}
+
+			if (normalizedTelephon.length < 10) {
+				camposModificados.telephon = true;
+				erroresFormulario.telephon = 'El teléfono debe tener al menos 10 dígitos';
+				errorMessage = 'El teléfono debe tener al menos 10 dígitos';
 				showAutoNotification(errorMessage, 'error');
 				return;
 			}
@@ -1181,7 +1208,7 @@
 				name: contact.name || '',
 				lastname: contact.lastname || '',
 				email: contact.email || '',
-				telephon: contact.telephon || '',
+				telephon: normalizedTelephon,
 				selecMC: contact.selecMC || 'Lona en Propiedad',
 				comContact: contact.comContact || '',
 				contactStage: resolvedStage,
@@ -1219,12 +1246,12 @@
 							...contact,
 							id: existingContact ? (existingContact.id || contact.id) : '',
 							isNew: !existingContact
-					  }, contact.telephon)
+					  }, normalizedTelephon)
 					: (contact.propCont ? getProposalUrl(contact.propCont, {
 							...contact,
 							id: existingContact ? (existingContact.id || contact.id) : '',
 							isNew: !existingContact
-					  }, contact.telephon) : ''),
+					  }, normalizedTelephon) : ''),
 				// selecTO: contact.selecTO || '',
 				// selecTO: convertOperationEbFb($propertyStore.selecTO) || '',
 
@@ -1492,6 +1519,7 @@
 						identifier="telephon"
 						name="Teléfono *"
 						bind:value={contact.telephon}
+						on:input={handleTelephonInput}
 						on:blur={() => handleBlur('telephon')}
 					/>
 					{#if camposModificados.telephon && erroresFormulario.telephon}

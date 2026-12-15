@@ -1,6 +1,7 @@
 import { writable } from 'svelte/store';
 import type { Contact, Property, Binnacle, Todo, EbColleague, WaGroupSettings } from '$types';
 import { firebase } from './firebaseStores';
+import { normalizePhoneDigits } from '$lib/functions/format';
 
 const defaultContact: Contact = {
     createdAt: Date.now(),
@@ -118,16 +119,21 @@ function createContactsStore() {
                 let contactToAdd: Contact;
                 let result;
                 
-                if (contactData.id && contactData.id.trim() !== '') {
+                const normalizedContactData: Contact = {
+                    ...contactData,
+                    telephon: normalizePhoneDigits(contactData.telephon)
+                };
+
+                if (normalizedContactData.id && normalizedContactData.id.trim() !== '') {
                     // Si ya tiene un ID válido, usarlo
-                    contactToAdd = { ...contactData };
+                    contactToAdd = { ...normalizedContactData };
                     // Usar el método addWithId para guardar el contacto con su ID específico
                     // Asegurarse de que el ID sea una cadena válida
                     const contactId = String(contactToAdd.id);
                     result = await firebase.addWithId('contacts', contactId, contactToAdd);
                 } else {
                     // Si no tiene ID, dejar que Firebase genere uno nuevo
-                    contactToAdd = { ...contactData, id: '' };
+                    contactToAdd = { ...normalizedContactData, id: '' };
                     
                     // Añadir el contacto a Firebase
                     result = await firebase.add('contacts', contactToAdd);
@@ -171,8 +177,11 @@ function createContactsStore() {
                     return { success: false, error: 'ID de contacto inválido' };
                 }
                 
-                // Crear una copia del contacto para asegurarnos de que el ID no se modifique
-                const contactToUpdate = { ...contact };
+                // Crear una copia del contacto para asegurarnos de que el ID no se modifique y el teléfono esté limpio
+                const contactToUpdate = {
+                    ...contact,
+                    telephon: normalizePhoneDigits(contact.telephon)
+                };
                 // Asegurarse de que el ID sea una cadena de texto válida
                 const contactId = String(contactToUpdate.id);
                 
