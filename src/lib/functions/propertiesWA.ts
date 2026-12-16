@@ -3,6 +3,7 @@ import { addDoc, collection, deleteDoc, doc, getDoc, setDoc, updateDoc } from 'f
 import type { Property, WaGroupSettings } from '$lib/types';
 import { toComaSep } from './format';
 import { sendWhatsApp } from './whatsapp';
+import { detectAcceptedPaymentModes } from '$lib/parameters';
 
 const MS_PER_DAY = 86_400_000;
 
@@ -149,9 +150,15 @@ export async function moveWAToL1(prop: Partial<Property>): Promise<{ l1DocId: st
 	const nowMs = Date.now();
 	const groupName = String(prop.waGroupName || 'Grupo WA').trim();
 	const l1DocId = publicId;
+	const detectedPaymentModes = detectAcceptedPaymentModes(
+		`${prop.title || ''}\n${prop.description || ''}\n${prop.waRawText || ''}`,
+		Array.isArray(prop.acceptedPaymentModes) ? prop.acceptedPaymentModes : [],
+		String(prop.operation_type || prop.selecTO || (prop as any).tipoOperacion || '')
+	);
 
 	const l1Payload = sanitizeDoc({
 		...prop,
+		acceptedPaymentModes: detectedPaymentModes,
 		id: l1DocId,
 		docId: l1DocId,
 		public_id: publicId,

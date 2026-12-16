@@ -17,7 +17,7 @@ import {
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { decodeBase64Payload, sanitizeWaFilename } from '$lib/firebase/waEvents';
-import { detectCatalogAmenities } from '$lib/parameters';
+import { detectCatalogAmenities, detectAcceptedPaymentModes } from '$lib/parameters';
 import { tagToUbicacion } from '$lib/functions/tagConverters';
 import {
 	buildWaPropertyDocId,
@@ -705,6 +705,11 @@ export const POST: RequestHandler = async ({ request }) => {
 			`${cleanTitle} ${cleanDesc} ${rawText}`,
 			Array.isArray(aiResult.amenidades) ? aiResult.amenidades : []
 		);
+		const acceptedPaymentModes = detectAcceptedPaymentModes(
+			`${cleanTitle}\n${cleanDesc}\n${rawText}`,
+			[],
+			operationType
+		);
 
 		const waContentType = primaryPortalUrl
 			? 'portal_link'
@@ -750,6 +755,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			construction_size: Number(aiResult.construccion || 0),
 			amenidades,
 			tags: amenidades,
+			acceptedPaymentModes,
 			title_image_thumb: finalImages[0] || '/placeholder-property.png',
 			title_image_full: finalImages[0] || '',
 			imagenPrincipal: finalImages[0] || '',

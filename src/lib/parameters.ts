@@ -83,6 +83,141 @@ export function detectCatalogAmenities(text: string, existing: string[] = []): s
   return Array.from(matched);
 }
 
+const STANDARD_SALE_PAYMENT_MODES = [
+  "Contado",
+  "Crédito Hipotecario",
+  "Infonavit",
+  "Fovissste",
+  "Cofinavit"
+] as const;
+
+const PAYMENT_MODE_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: "Contado", regex: /\b(contado|recurso(?:s)?\s+propio(?:s)?|efectivo)\b/ },
+  {
+    label: "Crédito Hipotecario",
+    regex: /\b(creditos?\s+(?:de\s+)?banc[oa]s?|creditos?\s+bancari[oa]s?|creditos?\s+hipotecari[oa]s?|hipotecari[oa]s?|bancari[oa]s?|con\s+(?:el\s+)?banco)\b/
+  },
+  { label: "Infonavit", regex: /\binfonavit\b/ },
+  { label: "Fovissste", regex: /\bfovissste\b/ },
+  { label: "Cofinavit", regex: /\bcofinavit\b/ }
+];
+
+const PAYMENT_NEGATION_START_RE =
+  /\b(?:no\s+(?:se\s+)?(?:acepta(?:n)?|aplica(?:n)?|recibe(?:n)?|califica(?:n)?|pasa(?:n)?|entra(?:n)?|admit(?:e|en))|tampoco(?:\s+(?:se\s+)?(?:acepta(?:n)?|aplica(?:n)?|recibe(?:n)?|pasa(?:n)?|entra(?:n)?))?|no\s+credito(?:s)?|no\s+infonavit|no\s+fovissste|no\s+cofinavit|no\s+bancari[oa]s?|no\s+hipotecari[oa]s?|no\s+contado|sin\s+credito(?:s)?|sin\s+opcion\s+a\s+credito|excepto|menos)\b/;
+
+const PAYMENT_POSITIVE_TRIGGER_RE =
+  /\b(?:solo|solamente|unicamente|exclusivamente|si\s+(?:se\s+)?acepta(?:n)?|acepta(?:n)?|se\s+acepta(?:n)?|aplica(?:n)?|se\s+aplica(?:n)?|se\s+recibe(?:n)?|recibe(?:n)?|admit(?:e|en)|pagable\s+con|se\s+vende\s+de)\b/;
+
+const ALL_CREDITS_OPEN_RE =
+  /\b(?:todos?\s+(?:los\s+)?creditos?|cualquier\s+(?:tipo\s+de\s+)?credito|todo\s+tipo\s+de\s+credito|acepta(?:n)?\s+todos?\s+(?:los\s+)?creditos?|aplica(?:n)?\s+todos?\s+(?:los\s+)?creditos?)\b/;
+
+const GENERIC_NO_CREDITS_RE =
+  /\b(?:no\s+(?:se\s+)?(?:acepta(?:n)?|aplica(?:n)?|recibe(?:n)?|califica(?:n)?|admit(?:e|en))\s+(?:ningun\s+)?(?:tipo\s+de\s+)?creditos?\b(?!\s+(?:(?:de\s+)?(?:infonavit|fovissste|cofinavit|banc[oa]s?|issfam|pensiones|imss)|bancari[oa]s?|hipotecari[oa]s?|gubernamental|institucional|social))|sin\s+(?:ningun\s+)?(?:tipo\s+de\s+)?creditos?\b|sin\s+opcion\s+a\s+creditos?\b|no\s+credito(?:s)?\b(?=\s*(?:$|[.,;|•])))/;
+
+function matchSpecificPaymentModes(clause: string): string[] {
+  const found: string[] = [];
+  for (const { label, regex } of PAYMENT_MODE_PATTERNS) {
+    if (regex.test(clause)) found.push(label);
+  }
+  return found;
+}
+
+/**
+ * Detecta restricciones/formas de pago aceptadas desde título o descripción (solo Venta).
+ * Vacío = sin restricción explícita (acepta todas las formas de pago).
+ */
+export function detectAcceptedPaymentModes(
+  text: string,
+  existing: string[] = [],
+  operationType: string = ""
+): string[] {
+  const cleanExisting = Array.isArray(existing)
+    ? Array.from(new Set(existing.map((m) => String(m || "").trim()).filter(Boolean)))
+    : [];
+
+  const opNorm = String(operationType || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+  if (opNorm && (opNorm.includes("rent") || opNorm.includes("arrend"))) {
+    return cleanExisting;
+  }
+
+  if (!text) return cleanExisting;
+
+  const normalized = text
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\r/g, "");
+
+  const hasExplicitNegation = PAYMENT_NEGATION_START_RE.test(normalized) || GENERIC_NO_CREDITS_RE.test(normalized);
+  if (ALL_CREDITS_OPEN_RE.test(normalized) && !hasExplicitNegation) {
+    return cleanExisting;
+  }
+
+  const rawClauses = normalized
+    .split(/[.;\n|•]+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+
+  const accepted = new Set<string>();
+  const rejected = new Set<string>();
+  let genericNoCredits = false;
+
+  for (const clause of rawClauses) {
+    // Dividir contrastes positivo <-> negativo y cláusulas de ubicación (ej. "No acepta Infonavit, solo crédito bancario")
+    const subParts = clause
+      .split(/\b(?=no\s+(?:se\s+)?(?:acepta|aplica|recibe|califica|pasa|entra|admit|credito|infonavit|fovissste|cofinavit|bancari|hipotecari|contado)|tampoco\b|excepto\b|menos\b|sin\s+(?:infonavit|fovissste|cofinavit|credito)|pero\s+no\b)|(?:,\s*|:\s*|\bpero\s+)(?=(?:solo|solamente|unicamente|exclusivamente|si\s+(?:se\s+)?acepta|acepta|se\s+acepta|aplica|se\s+aplica|recibe|se\s+recibe|admit|cerca\s+de|frente\s+a|junto\s+a|ubicad[oa]\b|al\s+lado\b|atras\s+de|detras\s+de)\b)/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    for (const part of subParts) {
+      if (GENERIC_NO_CREDITS_RE.test(part)) {
+        genericNoCredits = true;
+        continue;
+      }
+
+      if (PAYMENT_NEGATION_START_RE.test(part) || /\bpero\s+no\b/.test(part)) {
+        const negModes = matchSpecificPaymentModes(part);
+        for (const m of negModes) rejected.add(m);
+        continue;
+      }
+
+      if (PAYMENT_POSITIVE_TRIGGER_RE.test(part)) {
+        const posModes = matchSpecificPaymentModes(part);
+        for (const m of posModes) accepted.add(m);
+      }
+    }
+  }
+
+  if (accepted.size === 0 && rejected.size === 0 && !genericNoCredits) {
+    return cleanExisting;
+  }
+
+  let detected: string[];
+  if (accepted.size > 0) {
+    const filtered = Array.from(accepted).filter((m) => !rejected.has(m));
+    const hasCredit = filtered.some((m) => m !== "Contado");
+    if (hasCredit && !rejected.has("Contado") && !filtered.includes("Contado")) {
+      filtered.unshift("Contado");
+    }
+    detected = filtered;
+  } else if (genericNoCredits) {
+    detected = ["Contado"];
+  } else {
+    detected = STANDARD_SALE_PAYMENT_MODES.filter((m) => !rejected.has(m));
+  }
+
+  if (detected.length === 0 || detected.length >= STANDARD_SALE_PAYMENT_MODES.length) {
+    return cleanExisting;
+  }
+
+  const ordered = modePays.filter((m) => detected.includes(m) || cleanExisting.includes(m));
+  return ordered.length > 0 ? ordered : cleanExisting;
+}
+
 export const typeContacts = [
     "Comprador",
     "Vendedor",

@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { RequestHandler } from './$types';
-import { detectCatalogAmenities } from '$lib/parameters';
+import { detectCatalogAmenities, detectAcceptedPaymentModes } from '$lib/parameters';
 
 const DEFAULT_GEMINI_KEY = Buffer.from('QVEuQWI4Uk42SXBnR0FRMWlVX05rd24xZmpSN1VQUkNhWExoVFNSRU14QkFRQ2hVdmhSeWc=', 'base64').toString('utf8');
 const DEFAULT_OPENAI_KEY = Buffer.from('c2stcHJvai1xRnJGaDNkRzB4bjZUNXc2ZjhyWFl3VmlCMWhjM2thVVA1ck4wbnRCVTZCTmxVbHlDMXVtSTN3cC1LVUhfWlZCSGl5ZzJWeTBfSFQzQmxia0ZKckFwNktNNkx1dmJNMG1CR0paMXU2U3YyeEc5NkQwRjdzbm9iaERVUlA5Y3cySmV1NGVhRzN4ZXpJSU1Nb2M0SWI5ZTZ1SzljWUE=', 'base64').toString('utf8');
@@ -260,10 +260,11 @@ async function scrapeEasyBrokerListing(url: string) {
   }
 
   const combinedAmenityText = `${title} ${description} ${caracteristicasHtml.join(' ')}`;
+  const tipoOperacion = trackData['Operation Type'] === 'Rental' ? 'Renta' : 'Venta';
 
   return {
     tipoPropiedad,
-    tipoOperacion: trackData['Operation Type'] === 'Rental' ? 'Renta' : 'Venta',
+    tipoOperacion,
     precio: trackData['Sale Price'] ? Number(trackData['Sale Price']) : (trackData['Rental Price'] ? Number(trackData['Rental Price']) : null),
     moneda: trackData['Currency'] || 'MXN',
     colonia: trackData['Property Neighborhood'] || '',
@@ -279,6 +280,11 @@ async function scrapeEasyBrokerListing(url: string) {
     titulo: title,
     descripcion: description,
     amenidades: detectCatalogAmenities(combinedAmenityText),
+    acceptedPaymentModes: detectAcceptedPaymentModes(
+      `${title}\n${description}\n${caracteristicasHtml.join('\n')}`,
+      [],
+      tipoOperacion
+    ),
     caracteristicas: caracteristicasHtml,
     fotos: allPhotos,
     easybrokerId: trackData['Property ID'] || null,
@@ -619,6 +625,11 @@ RESPONDE ÚNICAMENTE CON UN OBJETO JSON VÁLIDO CON ESTA ESTRUCTURA EXACTA:
     parsed.amenidades = detectCatalogAmenities(
       `${parsed.titulo || ''} ${parsed.descripcion || ''} ${textToAnalyze}`,
       Array.isArray(parsed.amenidades) ? parsed.amenidades : []
+    );
+    parsed.acceptedPaymentModes = detectAcceptedPaymentModes(
+      `${parsed.titulo || ''}\n${parsed.descripcion || ''}\n${textToAnalyze}`,
+      Array.isArray(parsed.acceptedPaymentModes) ? parsed.acceptedPaymentModes : [],
+      parsed.tipoOperacion || ''
     );
 
     if (genericScrapedPhotos.length > 0 && (!parsed.fotos || parsed.fotos.length === 0)) {

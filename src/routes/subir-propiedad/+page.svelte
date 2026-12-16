@@ -22,7 +22,7 @@
   import ContactSelector from '$lib/components/ContactSelector.svelte';
   import PropertyNavActions from '$lib/components/PropertyNavActions.svelte';
   import { formatZona, tagToUbicacion, tagToFeatures } from '$lib/functions/tagConverters';
-  import { detectCatalogAmenities, modePays } from '$lib/parameters';
+  import { detectCatalogAmenities, detectAcceptedPaymentModes, modePays } from '$lib/parameters';
   import { formatPaymentModeLabel, getPropertyAcceptedPaymentModes } from '$lib/functions/propertyMatching';
 
   let isSubmitting = false;
@@ -450,6 +450,11 @@
         `${formData.titulo || ''} ${formData.descripcion || ''}`,
         formData.amenidades || []
       );
+      formData.acceptedPaymentModes = detectAcceptedPaymentModes(
+        `${formData.titulo || ''}\n${formData.descripcion || ''}`,
+        formData.acceptedPaymentModes || [],
+        formData.tipoOperacion || ''
+      );
 
       aiGenerationStatus = '¡Título y descripción generados exitosamente con investigación de colonia!';
       setTimeout(() => {
@@ -669,6 +674,11 @@
       // Detección automática de amenidades desde título, descripción, características y etiquetas
       const allEbText = `${data.title || ''} ${data.description || ''} ${(data.features || []).join(' ')} ${(data.tags || []).join(' ')}`;
       formData.amenidades = detectCatalogAmenities(allEbText, formData.amenidades || []);
+      formData.acceptedPaymentModes = detectAcceptedPaymentModes(
+        `${data.title || ''}\n${data.description || ''}\n${(data.features || []).join('\n')}`,
+        Array.isArray(data.acceptedPaymentModes) ? data.acceptedPaymentModes : (formData.acceptedPaymentModes || []),
+        formData.tipoOperacion || ''
+      );
 
       // Fotos de la galería precargadas en el visor interactivo
       if (Array.isArray(data.property_images) && data.property_images.length > 0) {
@@ -738,6 +748,11 @@
     formData.amenidades = detectCatalogAmenities(
       combinedText,
       Array.isArray(p.amenidades) ? p.amenidades : (formData.amenidades || [])
+    );
+    formData.acceptedPaymentModes = detectAcceptedPaymentModes(
+      `${p.titulo || ''}\n${p.descripcion || ''}\n${rawSource}`,
+      Array.isArray(p.acceptedPaymentModes) ? p.acceptedPaymentModes : (formData.acceptedPaymentModes || []),
+      p.tipoOperacion || formData.tipoOperacion || ''
     );
 
     if (Array.isArray(p.fotos) && p.fotos.length > 0) {
