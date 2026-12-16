@@ -10,7 +10,7 @@ import {
 } from '$lib/functions/contactBadge';
 import { capitalize } from '$lib/functions/capitalize';
 import { formatZona } from '$lib/functions/tagConverters';
-import { isPausedProperty } from '$lib/functions/propertyMatching';
+import { isPausedProperty, isPaymentModeCompatible } from '$lib/functions/propertyMatching';
 
 /**
  * Normaliza un número telefónico para Meta WhatsApp Cloud API (formato E.164 sin '+').
@@ -93,6 +93,16 @@ export async function POST({ request }) {
 					{ success: false, error: 'Envío bloqueado: la propiedad está en pausa/cuarentena.' },
 					{ status: 403 }
 				);
+			}
+
+			if (property) {
+				const paymentCheck = isPaymentModeCompatible(property, contact);
+				if (!paymentCheck.compatible) {
+					return json(
+						{ success: false, error: `Envío bloqueado: ${paymentCheck.reason}` },
+						{ status: 403 }
+					);
+				}
 			}
 
 			const allowed =

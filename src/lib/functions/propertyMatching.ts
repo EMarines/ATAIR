@@ -410,6 +410,93 @@ export function isPausedProperty(prop: Partial<Property> | any): boolean {
 	return status === 'pausada' || status === 'paused' || status === 'cuarentena';
 }
 
+const PAYMENT_MODE_LABELS: Record<string, string> = {
+	contado: 'Contado',
+	'credito hipotecario': 'Crédito Hipotecario',
+	infonavit: 'Infonavit',
+	fovissste: 'Fovissste',
+	cofinavit: 'Cofinavit',
+	otro: 'Otro'
+};
+
+export function normalizePaymentMode(raw: unknown): string {
+	const norm = normalizeMatchText(raw);
+	if (!norm) return '';
+	if (
+		norm.includes('contado') ||
+		norm.includes('recurso propio') ||
+		norm.includes('recursos propios') ||
+		norm.includes('efectivo')
+	) {
+		return 'contado';
+	}
+	if (norm.includes('cofinavit')) return 'cofinavit';
+	if (norm.includes('infonavit')) return 'infonavit';
+	if (norm.includes('fovissste')) return 'fovissste';
+	if (
+		norm.includes('hipotecar') ||
+		norm.includes('bancari') ||
+		norm === 'banco' ||
+		norm.includes('credito banc')
+	) {
+		return 'credito hipotecario';
+	}
+	if (norm === 'otro') return 'otro';
+	return norm;
+}
+
+export function getPropertyAcceptedPaymentModes(prop: Partial<Property> | any): string[] {
+	if (!prop || !Array.isArray(prop.acceptedPaymentModes)) return [];
+	const seen = new Set<string>();
+	for (const item of prop.acceptedPaymentModes) {
+		const normalized = normalizePaymentMode(item);
+		if (normalized) seen.add(normalized);
+	}
+	return Array.from(seen);
+}
+
+export function formatPaymentModeLabel(raw: unknown): string {
+	const norm = normalizePaymentMode(raw);
+	return PAYMENT_MODE_LABELS[norm] || String(raw ?? '').trim();
+}
+
+export function formatPaymentRestrictionBadge(prop: Partial<Property> | any): string {
+	const modes = getPropertyAcceptedPaymentModes(prop);
+	if (modes.length === 0) return '';
+	if (modes.length === 1 && modes[0] === 'contado') return '💵 Solo contado';
+	if (modes.length === 1) return `💳 Solo ${formatPaymentModeLabel(modes[0])}`;
+	return `💳 ${modes.length} formas pago`;
+}
+
+export function isPaymentModeCompatible(
+	property: Partial<Property> | any,
+	contact: Partial<Contact> | any
+): { compatible: boolean; needsConfirmation?: boolean; reason?: string } {
+	const accepted = getPropertyAcceptedPaymentModes(property);
+	if (accepted.length === 0) return { compatible: true };
+
+	const contactRaw = String(contact?.modePay ?? '').trim();
+	const contactMode = normalizePaymentMode(contactRaw);
+	const acceptedLabels = accepted.map(formatPaymentModeLabel).join(', ');
+
+	if (!contactMode || contactMode === 'otro') {
+		return {
+			compatible: true,
+			needsConfirmation: true,
+			reason: `Restricción de pago (${acceptedLabels}) — confirmar forma de pago del lead.`
+		};
+	}
+
+	if (accepted.includes(contactMode)) {
+		return { compatible: true };
+	}
+
+	return {
+		compatible: false,
+		reason: `Forma de pago incompatible: la propiedad solo acepta ${acceptedLabels} (lead: ${formatPaymentModeLabel(contactRaw)}).`
+	};
+}
+
 export function isAvailableProperty(prop: Partial<Property> | any): boolean {
 	if (!prop) return false;
 	if (isPausedProperty(prop)) return false;
@@ -698,6 +785,11 @@ export function evaluatePropertyContactMatch(
 	const contactOp = resolveContactOperation(contact);
 	const propOp = resolvePropertyOperation(property);
 	if (contactOp && propOp && contactOp !== propOp) {
+		return fail;
+	}
+
+	// 2b. Compatibilidad de forma de pago (ej. solo contado vs crédito hipotecario, #620)
+	if (!isPaymentModeCompatible(property, contact).compatible) {
 		return fail;
 	}
 
@@ -1061,6 +1153,9 @@ export function findPropertiesInPriceRangeForContact(
 		// Operación (Venta / Renta)
 		const propOp = resolvePropertyOperation(prop);
 		if (propOp && propOp !== contactOp) continue;
+
+		// Compatibilidad de forma de pago (#620)
+		if (!isPaymentModeCompatible(prop, contact).compatible) continue;
 
 		// Rango de precio
 		const propPrice = extractPropertyPrice(prop);

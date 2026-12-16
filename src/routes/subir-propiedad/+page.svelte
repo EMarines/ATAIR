@@ -22,7 +22,8 @@
   import ContactSelector from '$lib/components/ContactSelector.svelte';
   import PropertyNavActions from '$lib/components/PropertyNavActions.svelte';
   import { formatZona, tagToUbicacion, tagToFeatures } from '$lib/functions/tagConverters';
-  import { detectCatalogAmenities } from '$lib/parameters';
+  import { detectCatalogAmenities, modePays } from '$lib/parameters';
+  import { formatPaymentModeLabel, getPropertyAcceptedPaymentModes } from '$lib/functions/propertyMatching';
 
   let isSubmitting = false;
   let uploadStatus: string | null = null;
@@ -208,7 +209,8 @@
     telefonoContactoCaptador: '',
     tipoOperacion: '',
     tipoPropiedad: '',
-    amenidades: []
+    amenidades: [],
+    acceptedPaymentModes: []
   };
 
   const formSchema = {
@@ -329,6 +331,13 @@
         ],
       },
       {
+        name: 'acceptedPaymentModes',
+        label: 'Formas de pago aceptadas (opcional)',
+        type: 'checkbox',
+        required: false,
+        options: modePays.map((m) => ({ label: m, value: m })),
+      },
+      {
         name: 'ubicacion',
         label: 'Zona de la Ciudad',
         type: 'radio',
@@ -349,6 +358,12 @@
       { name: 'descripcion', label: 'Descripción', type: 'textarea', maxLength: 3000 },
     ],
   };
+
+  function setOnlyCashPaymentMode() {
+    const current = Array.isArray(formData.acceptedPaymentModes) ? formData.acceptedPaymentModes : [];
+    const isOnlyCash = current.length === 1 && String(current[0]).toLowerCase() === 'contado';
+    formData.acceptedPaymentModes = isOnlyCash ? [] : ['Contado'];
+  }
 
   function handleCheckboxChange(field: string, optionValue: string | number, event: Event) {
     const target = event.target as HTMLInputElement;
@@ -527,6 +542,7 @@
             `${foundDoc.title || foundDoc.titulo || ''} ${foundDoc.description || foundDoc.descripcion || ''}`,
             tagToFeatures(Array.isArray(foundDoc.tags) ? foundDoc.tags : (Array.isArray(foundDoc.features) ? foundDoc.features : (Array.isArray(foundDoc.amenidades) ? foundDoc.amenidades : [])))
           ),
+          acceptedPaymentModes: getPropertyAcceptedPaymentModes(foundDoc).map(formatPaymentModeLabel),
           titulo: foundDoc.title || foundDoc.titulo || '',
           descripcion: foundDoc.description || foundDoc.descripcion || ''
         };
@@ -926,7 +942,8 @@
       telefonoContactoCaptador: '',
       tipoOperacion: '',
       tipoPropiedad: '',
-      amenidades: []
+      amenidades: [],
+      acceptedPaymentModes: []
     };
     selectedImages = [];
   }
@@ -1160,6 +1177,7 @@
 
           tags: formData.ubicacion ? [...(formData.amenidades ?? []), formData.ubicacion] : (formData.amenidades ?? []),
           features: formData.amenidades ?? [],
+          acceptedPaymentModes: Array.isArray(formData.acceptedPaymentModes) ? formData.acceptedPaymentModes : [],
 
           updatedAt: serverTimestamp(),
           updated_at: Date.now(),
@@ -1264,6 +1282,7 @@
 
           tags: formData.ubicacion ? [...(formData.amenidades ?? []), formData.ubicacion] : (formData.amenidades ?? []),
           features: formData.amenidades ?? [],
+          acceptedPaymentModes: Array.isArray(formData.acceptedPaymentModes) ? formData.acceptedPaymentModes : [],
 
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -1315,7 +1334,8 @@
           telefonoContactoCaptador: '',
           tipoOperacion: 'Venta',
           tipoPropiedad: 'Casa',
-          amenidades: []
+          amenidades: [],
+          acceptedPaymentModes: []
         };
         selectedImages = [];
         existingImages = [];
@@ -1745,6 +1765,25 @@
                 required={field.required !== false}
               />
             {:else if field.type === 'checkbox'}
+              {#if field.name === 'acceptedPaymentModes'}
+                <div class="payment-modes-toolbar">
+                  <button
+                    type="button"
+                    class="btn-quick-cash"
+                    class:active={Array.isArray(formData.acceptedPaymentModes) && formData.acceptedPaymentModes.length === 1 && formData.acceptedPaymentModes[0] === 'Contado'}
+                    on:click={setOnlyCashPaymentMode}
+                  >
+                    💵 Solo contado
+                  </button>
+                  <span class="payment-modes-hint">
+                    {#if !Array.isArray(formData.acceptedPaymentModes) || formData.acceptedPaymentModes.length === 0}
+                      Sin restricciones (acepta todas las formas de pago)
+                    {:else}
+                      Solo se ofrecerá a leads compatibles ({formData.acceptedPaymentModes.join(', ')})
+                    {/if}
+                  </span>
+                </div>
+              {/if}
               <div class="checkbox-group">
                 {#each field.options || [] as option}
                   <label class="checkbox-label">
@@ -2302,6 +2341,36 @@
     flex-wrap: wrap;
     gap: 0.6rem;
     padding: 0.35rem 0;
+  }
+
+  .payment-modes-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .btn-quick-cash {
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid rgba(245, 158, 11, 0.55);
+    background: rgba(245, 158, 11, 0.14);
+    color: #fde68a;
+    font-size: 0.8rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .btn-quick-cash.active {
+    background: #d97706;
+    color: #fffbeb;
+    border-color: #fde68a;
+  }
+
+  .payment-modes-hint {
+    font-size: 0.78rem;
+    color: #94a3b8;
   }
 
   .checkbox-label {

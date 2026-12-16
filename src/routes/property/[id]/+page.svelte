@@ -7,15 +7,20 @@
 	// import { filtContPropInte } from '$lib/functions/filProperties';
 	import { findContactsForProperty } from '$lib/functions/filContacts';
 	import {
+		formatPaymentModeLabel,
+		formatPaymentRestrictionBadge,
+		getPropertyAcceptedPaymentModes,
 		getSentContactIdsForProperty,
 		isPausedProperty,
 		isS3Property,
+		normalizePaymentMode,
 		PROPERTY_PAUSE_REASONS,
 		PROPERTY_STATUS_OPTIONS,
 		buildStatusUpdatePayload,
 		getPropertyStatusMeta,
 		type PropertyStatusKey
 	} from '$lib/functions/propertyMatching';
+	import { modePays } from '$lib/parameters';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import { isStage4Base, isStage4ForBroadcast } from '$lib/functions/contactBadge';
 	import { isE4ContactSaturated } from '$lib/functions/copilotoPlanner';
@@ -972,6 +977,73 @@
 		showStatusDropdown = !showStatusDropdown;
 	}
 
+	let isUpdatingPaymentModes = false;
+	$: acceptedPaymentModesNormalized = getPropertyAcceptedPaymentModes(property);
+	$: paymentRestrictionBadge = formatPaymentRestrictionBadge(property);
+
+	async function saveAcceptedPaymentModes(nextModes: string[]) {
+		if (isUpdatingPaymentModes || isL2Property) return;
+		const targetDocId = getTargetPropertyDocId();
+		if (!targetDocId) {
+			notifications.error('No se encontró el ID del documento de la propiedad.', 5000);
+			return;
+		}
+		const cleanModes = Array.from(
+			new Set(nextModes.map((m) => formatPaymentModeLabel(m)).filter(Boolean))
+		);
+		const nowMs = Date.now();
+		const payload: Partial<Property> = {
+			acceptedPaymentModes: cleanModes
+		};
+		isUpdatingPaymentModes = true;
+		try {
+			await updateDoc(doc(db, 'properties', targetDocId), {
+				...payload,
+				updated_at: new Date(nowMs).toISOString()
+			});
+			property = { ...property, ...payload };
+			syncPausedStateInStore(targetDocId, payload);
+			try {
+				await addDoc(collection(db, 'binnacles'), {
+					date: nowMs,
+					comment: (property.public_id || targetDocId).trim(),
+					to: cleanModes.length > 0 ? cleanModes.join(', ') : 'Todas las formas de pago',
+					action: 'Se editó forma de pago aceptada: ',
+					actorType: 'human',
+					auditStatus: 'ok'
+				});
+			} catch (binnErr) {
+				console.warn('No se pudo registrar bitácora de forma de pago:', binnErr);
+			}
+			notifications.success(
+				cleanModes.length > 0
+					? `Formas de pago actualizadas: ${cleanModes.join(', ')}.`
+					: 'Restricción quitada: acepta todas las formas de pago.',
+				4000
+			);
+		} catch (err: any) {
+			console.error('Error actualizando formas de pago aceptadas:', err);
+			notifications.error(`No se pudo actualizar: ${err?.message || 'Error en Firestore'}`, 5500);
+		} finally {
+			isUpdatingPaymentModes = false;
+		}
+	}
+
+	function togglePropertyPaymentMode(mode: string) {
+		const norm = normalizePaymentMode(mode);
+		const current = getPropertyAcceptedPaymentModes(property);
+		const next = current.includes(norm)
+			? current.filter((m) => m !== norm)
+			: [...current, norm];
+		saveAcceptedPaymentModes(next);
+	}
+
+	function toggleOnlyCashProperty() {
+		const current = getPropertyAcceptedPaymentModes(property);
+		const isOnlyCash = current.length === 1 && current[0] === 'contado';
+		saveAcceptedPaymentModes(isOnlyCash ? [] : ['Contado']);
+	}
+
 	async function selectPropertyStatus(statusKey: PropertyStatusKey) {
 		if (isUpdatingPause) return;
 		const targetDocId = getTargetPropertyDocId();
@@ -1478,6 +1550,44 @@
 								</span>
 							{/if}
 						</div>
+						{#if !isL2Property}
+							<div class="prop-payment-row">
+								<span class="prop-payment-label">
+									<i class="fa-solid fa-money-check-dollar"></i>
+									Pagos aceptados:
+								</span>
+								<button
+									type="button"
+									class="pay-chip pay-chip-cash"
+									class:active={acceptedPaymentModesNormalized.length === 1 && acceptedPaymentModesNormalized[0] === 'contado'}
+									disabled={isUpdatingPaymentModes}
+									on:click={toggleOnlyCashProperty}
+								>
+									💵 Solo contado
+								</button>
+								{#each modePays as mode}
+									{@const isModeActive = acceptedPaymentModesNormalized.includes(normalizePaymentMode(mode))}
+									<button
+										type="button"
+										class="pay-chip"
+										class:active={isModeActive}
+										disabled={isUpdatingPaymentModes}
+										on:click={() => togglePropertyPaymentMode(mode)}
+									>
+										{mode}
+									</button>
+								{/each}
+								{#if acceptedPaymentModesNormalized.length === 0}
+									<span class="pay-mode-note">Sin restricción (acepta todas)</span>
+								{:else}
+									<span class="pay-mode-note pay-mode-restricted">{paymentRestrictionBadge}</span>
+								{/if}
+							</div>
+						{:else if paymentRestrictionBadge}
+							<div class="prop-payment-row">
+								<span class="pay-mode-note pay-mode-restricted">{paymentRestrictionBadge}</span>
+							</div>
+						{/if}
 					</div>
 				</div>
 				<div class="actions">
@@ -4411,5 +4521,69 @@
 		background: rgba(217, 119, 6, 0.28) !important;
 		border-color: rgba(251, 191, 36, 0.55) !important;
 		color: #fde68a !important;
+	}
+
+	.prop-payment-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.45rem;
+		margin-top: 0.65rem;
+		padding-top: 0.6rem;
+		border-top: 1px dashed rgba(148, 163, 184, 0.28);
+	}
+
+	.prop-payment-label {
+		font-size: 0.78rem;
+		font-weight: 700;
+		color: #cbd5e1;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.35rem;
+		margin-right: 0.2rem;
+	}
+
+	.pay-chip {
+		padding: 0.26rem 0.65rem;
+		border-radius: 999px;
+		border: 1px solid rgba(148, 163, 184, 0.4);
+		background: rgba(30, 41, 59, 0.65);
+		color: #cbd5e1;
+		font-size: 0.74rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.pay-chip:hover:not(:disabled) {
+		border-color: rgba(56, 189, 248, 0.65);
+		color: #f8fafc;
+	}
+
+	.pay-chip.active {
+		background: rgba(14, 116, 144, 0.45);
+		border-color: rgba(56, 189, 248, 0.85);
+		color: #e0f2fe;
+	}
+
+	.pay-chip-cash {
+		border-color: rgba(245, 158, 11, 0.5);
+		color: #fde68a;
+	}
+
+	.pay-chip-cash.active {
+		background: #d97706;
+		border-color: #fde68a;
+		color: #fffbeb;
+	}
+
+	.pay-mode-note {
+		font-size: 0.74rem;
+		color: #94a3b8;
+		margin-left: 0.25rem;
+	}
+
+	.pay-mode-restricted {
+		color: #fde68a;
+		font-weight: 700;
 	}
 </style>

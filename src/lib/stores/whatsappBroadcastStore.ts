@@ -3,7 +3,7 @@ import { addDoc, collection } from 'firebase/firestore';
 import { db } from '$lib/firebase_toggle';
 import type { Contact, Property, Binnacle } from '$lib/types';
 import { isStage4ForBroadcast, isStage4Base, isWithinMaxAgeYears } from '$lib/functions/contactBadge';
-import { isPausedProperty } from '$lib/functions/propertyMatching';
+import { isPausedProperty, isPaymentModeCompatible } from '$lib/functions/propertyMatching';
 import { notifications } from '$lib/stores/notificationStore';
 
 export interface BroadcastQueueItem {
@@ -87,6 +87,28 @@ async function processQueue(): Promise<void> {
 						phone: contact.telephon || '',
 						propertyId: property.public_id || '',
 						error: 'Omitido: la propiedad está en pausa/cuarentena.'
+					}
+				]
+			}));
+			continue;
+		}
+
+		// Verificar compatibilidad de forma de pago (#620)
+		const payCheck = isPaymentModeCompatible(property, contact);
+		if (!payCheck.compatible) {
+			internalStore.update((s) => ({
+				...s,
+				processed: s.processed + 1,
+				failed: s.failed + 1,
+				queuedKeys: s.queuedKeys.filter((k) => k !== key),
+				failedItems: [
+					...s.failedItems,
+					{
+						contactId: contact.id || '',
+						contactName: fullName,
+						phone: contact.telephon || '',
+						propertyId: property.public_id || '',
+						error: `Omitido: ${payCheck.reason || 'forma de pago incompatible.'}`
 					}
 				]
 			}));
@@ -216,15 +238,25 @@ export function enqueuePropertyBroadcast(property: Property, contacts: Contact[]
 		return 0;
 	}
 
-	const eligible = contacts.filter(isStage4ForBroadcast);
+	const eligibleByStage = contacts.filter(isStage4ForBroadcast);
+	const eligible = eligibleByStage.filter((c) => isPaymentModeCompatible(property, c).compatible);
+	const skippedByPaymentCount = eligibleByStage.length - eligible.length;
 	const skippedCount = contacts.length - eligible.length;
 
 	if (eligible.length === 0) {
 		notifications.warning(
-			'Ninguno de los contactos seleccionados cumple con Etapa 4 (E4) y alta menor o igual a 2 años.',
+			skippedByPaymentCount > 0
+				? 'Los contactos seleccionados tienen una forma de pago incompatible con esta propiedad.'
+				: 'Ninguno de los contactos seleccionados cumple con Etapa 4 (E4) y alta menor o igual a 2 años.',
 			6000
 		);
 		return 0;
+	}
+	if (skippedByPaymentCount > 0) {
+		notifications.info(
+			`Se omitieron ${skippedByPaymentCount} contacto(s) por forma de pago incompatible con esta propiedad.`,
+			5000
+		);
 	}
 
 	const currentState = get(internalStore);

@@ -162,6 +162,7 @@ export interface Property {
   pauseReason?: PropertyPauseReason,
   pauseNote?: string,
   pausedAt?: number | null,
+  acceptedPaymentModes?: string[],
   property_type?: string,
   public_id: string,
   public_url?: string,

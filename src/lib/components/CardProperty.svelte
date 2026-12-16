@@ -1,6 +1,10 @@
 <script lang="ts">
 	import { toComaSep } from '$lib/functions/format';
-	import { isPausedProperty, resolvePropertyStatusKey } from '$lib/functions/propertyMatching';
+	import {
+		formatPaymentRestrictionBadge,
+		isPausedProperty,
+		resolvePropertyStatusKey
+	} from '$lib/functions/propertyMatching';
 	import { needsEBReconfirmation } from '$lib/functions/propertiesEB';
 	import type { Property } from '$types';
 	import { onMount } from 'svelte';
@@ -25,6 +29,7 @@
 	$: ebInL1 = showEbBadges && Boolean(property?.inL1);
 	$: ebRequested = showEbBadges && !ebInL1 && Boolean(property?.waRequestedAtMs);
 	$: ebNeedsReconfirm = showEbBadges && needsEBReconfirmation(property, reconfirmDays);
+	$: paymentBadge = formatPaymentRestrictionBadge(property);
 	$: pauseTooltip = paused
 		? `En pausa${property?.pauseReason ? `: ${property.pauseReason}` : ''}${property?.pauseNote ? ` — ${property.pauseNote}` : ''}`
 		: '';
@@ -90,6 +95,9 @@
 				<span class="card-badge-notpub" title={pauseTooltip || 'Solo visible por enlace 1 a 1'}>🔒 No publicada</span>
 			{:else if paused}
 				<span class="card-badge-paused" title={pauseTooltip}>⏸ En pausa</span>
+			{/if}
+			{#if paymentBadge}
+				<span class="card-badge-pay" title="Restricción de forma de pago">{paymentBadge}</span>
 			{/if}
 			{#if propertyCode}
 				<span class="card-badge-clave">{propertyCode}</span>
@@ -290,6 +298,22 @@
 		background: rgba(234, 88, 12, 0.95);
 		color: #fff7ed;
 		border: 1px solid rgba(253, 186, 116, 0.8);
+	}
+
+	.card-badge-pay {
+		position: absolute;
+		top: 6px;
+		left: 6px;
+		padding: 2px 7px;
+		border-radius: 999px;
+		font-size: 0.66rem;
+		font-weight: 700;
+		z-index: 6;
+		background: rgba(180, 83, 9, 0.94);
+		color: #fffbeb;
+		border: 1px solid rgba(253, 224, 71, 0.65);
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+		pointer-events: auto;
 	}
 
 	.img-error-overlay {
