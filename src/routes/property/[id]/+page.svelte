@@ -8,7 +8,6 @@
 	import { findContactsForProperty } from '$lib/functions/filContacts';
 	import {
 		formatPaymentModeLabel,
-		formatPaymentRestrictionBadge,
 		getPropertyAcceptedPaymentModes,
 		getSentContactIdsForProperty,
 		isPausedProperty,
@@ -978,8 +977,28 @@
 	}
 
 	let isUpdatingPaymentModes = false;
+	let showPaymentEditor = false;
+	let lastPropKeyForPaymentEditor = '';
+	$: {
+		const propKey = String(property?.public_id || (property as any)?.id || '');
+		if (propKey !== lastPropKeyForPaymentEditor) {
+			lastPropKeyForPaymentEditor = propKey;
+			showPaymentEditor = false;
+		}
+	}
 	$: acceptedPaymentModesNormalized = getPropertyAcceptedPaymentModes(property);
-	$: paymentRestrictionBadge = formatPaymentRestrictionBadge(property);
+	$: paymentRestrictionTooltip =
+		acceptedPaymentModesNormalized.length > 0
+			? `Restricción de pago: ${acceptedPaymentModesNormalized.map(formatPaymentModeLabel).join(', ')}`
+			: 'Formas de pago: sin restricción (clic para editar)';
+	$: paymentRestrictionShortText =
+		acceptedPaymentModesNormalized.length === 0
+			? ''
+			: acceptedPaymentModesNormalized.length === 1
+				? `Solo ${formatPaymentModeLabel(acceptedPaymentModesNormalized[0]).toLowerCase() === 'contado' ? 'contado' : formatPaymentModeLabel(acceptedPaymentModesNormalized[0])}`
+				: acceptedPaymentModesNormalized.length === 2
+					? acceptedPaymentModesNormalized.map(formatPaymentModeLabel).join(', ')
+					: `${acceptedPaymentModesNormalized.length} formas pago`;
 
 	async function saveAcceptedPaymentModes(nextModes: string[]) {
 		if (isUpdatingPaymentModes || isL2Property) return;
@@ -1549,21 +1568,39 @@
 									{tagToFeatures(property.tags).join(', ')}
 								</span>
 							{/if}
-						</div>
-						{#if !isL2Property}
-							<div class="prop-payment-row">
-								<span class="prop-payment-label">
-									<i class="fa-solid fa-money-check-dollar"></i>
-									Pagos aceptados:
-								</span>
+							{#if !isL2Property}
 								<button
 									type="button"
-									class="pay-chip pay-chip-cash"
-									class:active={acceptedPaymentModesNormalized.length === 1 && acceptedPaymentModesNormalized[0] === 'contado'}
+									class="feature-pay-trigger"
+									class:restricted={acceptedPaymentModesNormalized.length > 0}
+									aria-expanded={showPaymentEditor}
+									aria-label={paymentRestrictionTooltip}
+									title={paymentRestrictionTooltip}
+									on:click={() => (showPaymentEditor = !showPaymentEditor)}
+								>
+									<i class="fa-solid fa-money-check-dollar to__showR"></i>
+									{#if paymentRestrictionShortText}
+										<span>{paymentRestrictionShortText}</span>
+									{/if}
+								</button>
+							{:else if paymentRestrictionShortText}
+								<span class="feature-pay-badge" title={paymentRestrictionTooltip}>
+									<i class="fa-solid fa-money-check-dollar to__showR"></i>
+									{paymentRestrictionShortText}
+								</span>
+							{/if}
+						</div>
+						{#if !isL2Property && showPaymentEditor}
+							<div class="prop-payment-popover">
+								<span class="prop-payment-label">Restricción de pago:</span>
+								<button
+									type="button"
+									class="pay-chip"
+									class:active-cash={acceptedPaymentModesNormalized.length === 1 && acceptedPaymentModesNormalized[0] === 'contado'}
 									disabled={isUpdatingPaymentModes}
 									on:click={toggleOnlyCashProperty}
 								>
-									💵 Solo contado
+									Solo contado
 								</button>
 								{#each modePays as mode}
 									{@const isModeActive = acceptedPaymentModesNormalized.includes(normalizePaymentMode(mode))}
@@ -1577,15 +1614,27 @@
 										{mode}
 									</button>
 								{/each}
-								{#if acceptedPaymentModesNormalized.length === 0}
-									<span class="pay-mode-note">Sin restricción (acepta todas)</span>
+								{#if acceptedPaymentModesNormalized.length > 0}
+									<button
+										type="button"
+										class="pay-chip pay-chip-clear"
+										disabled={isUpdatingPaymentModes}
+										on:click={() => saveAcceptedPaymentModes([])}
+									>
+										Quitar restricción
+									</button>
 								{:else}
-									<span class="pay-mode-note pay-mode-restricted">{paymentRestrictionBadge}</span>
+									<span class="pay-mode-note">Sin restricción (acepta todas)</span>
 								{/if}
-							</div>
-						{:else if paymentRestrictionBadge}
-							<div class="prop-payment-row">
-								<span class="pay-mode-note pay-mode-restricted">{paymentRestrictionBadge}</span>
+								<button
+									type="button"
+									class="pay-popover-close"
+									title="Cerrar"
+									aria-label="Cerrar selector de pagos"
+									on:click={() => (showPaymentEditor = false)}
+								>
+									✕
+								</button>
 							</div>
 						{/if}
 					</div>
@@ -3476,6 +3525,7 @@
 
 	.prop__features {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: center;
 		gap: 20px;
@@ -4523,33 +4573,64 @@
 		color: #fde68a !important;
 	}
 
-	.prop-payment-row {
+	.feature-pay-trigger {
+		background: transparent;
+		border: none;
+		padding: 2px 6px;
+		border-radius: 999px;
+		color: inherit;
+		opacity: 0.58;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		font-size: inherit;
+		font-family: inherit;
+		cursor: pointer;
+		transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+	}
+
+	.feature-pay-trigger:hover {
+		opacity: 1;
+		background: rgba(148, 163, 184, 0.14);
+	}
+
+	.feature-pay-trigger.restricted,
+	.feature-pay-badge {
+		opacity: 1;
+		color: #fde68a;
+		font-weight: 700;
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+	}
+
+	.prop-payment-popover {
 		display: flex;
 		flex-wrap: wrap;
 		align-items: center;
-		gap: 0.45rem;
-		margin-top: 0.65rem;
-		padding-top: 0.6rem;
-		border-top: 1px dashed rgba(148, 163, 184, 0.28);
+		justify-content: center;
+		gap: 0.42rem;
+		margin-top: 0.55rem;
+		padding: 0.55rem 0.7rem;
+		border-radius: 10px;
+		background: rgba(15, 23, 42, 0.85);
+		border: 1px solid rgba(148, 163, 184, 0.32);
 	}
 
 	.prop-payment-label {
-		font-size: 0.78rem;
-		font-weight: 700;
+		font-size: 0.76rem;
+		font-weight: 600;
 		color: #cbd5e1;
-		display: inline-flex;
-		align-items: center;
-		gap: 0.35rem;
-		margin-right: 0.2rem;
+		margin-right: 0.15rem;
 	}
 
 	.pay-chip {
-		padding: 0.26rem 0.65rem;
+		padding: 0.24rem 0.62rem;
 		border-radius: 999px;
-		border: 1px solid rgba(148, 163, 184, 0.4);
-		background: rgba(30, 41, 59, 0.65);
+		border: 1px solid rgba(148, 163, 184, 0.38);
+		background: rgba(30, 41, 59, 0.6);
 		color: #cbd5e1;
-		font-size: 0.74rem;
+		font-size: 0.73rem;
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -4560,30 +4641,39 @@
 	}
 
 	.pay-chip.active {
-		background: rgba(14, 116, 144, 0.45);
+		background: rgba(14, 116, 144, 0.48);
 		border-color: rgba(56, 189, 248, 0.85);
 		color: #e0f2fe;
 	}
 
-	.pay-chip-cash {
-		border-color: rgba(245, 158, 11, 0.5);
-		color: #fde68a;
-	}
-
-	.pay-chip-cash.active {
+	.pay-chip.active-cash {
 		background: #d97706;
 		border-color: #fde68a;
 		color: #fffbeb;
 	}
 
-	.pay-mode-note {
-		font-size: 0.74rem;
+	.pay-chip-clear {
+		border-style: dashed;
 		color: #94a3b8;
-		margin-left: 0.25rem;
 	}
 
-	.pay-mode-restricted {
-		color: #fde68a;
-		font-weight: 700;
+	.pay-popover-close {
+		background: transparent;
+		border: none;
+		color: #94a3b8;
+		font-size: 0.82rem;
+		line-height: 1;
+		padding: 0.2rem 0.35rem;
+		cursor: pointer;
+	}
+
+	.pay-popover-close:hover {
+		color: #f8fafc;
+	}
+
+	.pay-mode-note {
+		font-size: 0.73rem;
+		color: #94a3b8;
+		margin-left: 0.2rem;
 	}
 </style>

@@ -2369,18 +2369,24 @@
   .btn-quick-cash {
     padding: 0.35rem 0.75rem;
     border-radius: 999px;
-    border: 1px solid rgba(245, 158, 11, 0.55);
-    background: rgba(245, 158, 11, 0.14);
-    color: #fde68a;
+    border: 1px solid rgba(148, 163, 184, 0.42);
+    background: rgba(30, 41, 59, 0.55);
+    color: #cbd5e1;
     font-size: 0.8rem;
-    font-weight: 700;
+    font-weight: 600;
     cursor: pointer;
+  }
+
+  .btn-quick-cash:hover {
+    border-color: rgba(245, 158, 11, 0.6);
+    color: #f8fafc;
   }
 
   .btn-quick-cash.active {
     background: #d97706;
     color: #fffbeb;
     border-color: #fde68a;
+    font-weight: 700;
   }
 
   .payment-modes-hint {
