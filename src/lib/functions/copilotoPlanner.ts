@@ -14,6 +14,13 @@ export type CopilotoStage = 'E1' | 'E2' | 'E3' | 'E4' | 'PAU';
 export type CopilotoColdStep = 'step1_check' | 'step2_send_link' | 'post_step2_inactive';
 export type CopilotoInactiveTrigger = 'unanswered_touches' | 'post_step2';
 export type CopilotoE4SaturationStep = 'recalibration_call' | 'post_checkin_inactive';
+export type InboundStopIntent = 'none' | 'pause' | 'stop';
+
+export interface InboundStopClassification {
+	intent: InboundStopIntent;
+	reason: string;
+	message: string;
+}
 
 export const COLD_REACTIVATION_DAYS = 180;
 export const COLD_REACTIVATION_MS = COLD_REACTIVATION_DAYS * 86_400_000;
@@ -54,6 +61,8 @@ export interface ContactActivitySnapshot {
 	lastTouchMs: number;
 	lastOutboundMs: number;
 	lastInboundMs: number;
+	lastInboundText: string;
+	inboundStop: InboundStopClassification;
 	hasUnansweredInbound: boolean;
 	callsWithoutReply: number;
 	lastCallMs: number | null;
@@ -64,6 +73,75 @@ export interface ContactActivitySnapshot {
 	lastPropertySendMs: number | null;
 	lastE4SaturationCheckInMs: number | null;
 	lastNonReactivationTouchMs: number;
+}
+
+const INBOUND_ACTIVE_OVERRIDE_RE =
+	/\b(?:pero\s+(?:si\s+)?(?:sigo|seguimos|busco|buscamos|quiero|queremos|estoy|estamos|manda|envia|pasa|comparte|avisa)|si\s+(?:sigo|seguimos|estoy|estamos|busco|buscamos|me\s+interesa|nos\s+interesa)|manda(?:me|nos)?|envia(?:me|nos)?|pasame|comparteme|muestrame|otra(?:s)?\s+opcion(?:es)?|otras\s+casas|en\s+otra\s+zona)\b/;
+
+const INBOUND_TEMP_BUSY_ONLY_RE =
+	/\b(?:ahorita|ahora|por\s+ahora|de\s+momento|por\s+el\s+momento)\s+no\s+(?:puedo|podemos)\s+(?:hablar|contestar|atender|recibir\s+llamada|ir|ver|llamar|marcar|salir)\b/;
+
+const INBOUND_SINGLE_PROP_REJECTION_RE =
+	/\b(?:no\s+me\s+(?:gusta|convence|alcanza|sirve|acomoda)|esa\s+(?:casa|propiedad|zona|opcion)\s+no|no\s+es\s+lo\s+que\s+busco|no\s+tengo\s+(?:credito|enganche|dinero)\s+(?:ahorita|ahora)|no\s+gracias\s+a\s+ti)\b/;
+
+const INBOUND_TEMP_STOP_LOOKING_RE =
+	/\b(?:por\s+ahora|por\s+el\s+momento|de\s+momento|ahorita|ahora\s+mismo)\s+(?:ya\s+)?no\s+(?:estoy|estamos|sigo|seguimos|busco|buscamos|ando|andamos)\b/;
+
+const INBOUND_HARD_STOP_RE =
+	/\b(?:ya\s+(?:compre|compramos|adquiri|adquirimos|rente|rentamos|encontre|encontramos|consegui|conseguimos|cerre|cerramos|resolvi|resolvimos|hice\s+trato|firmamos|aparte|apartamos)|ya\s+tengo\s+(?:casa|depa|departamento|terreno|local|bodega|propiedad)|ya\s+no\s+(?:estoy|estamos|sigo|seguimos|ando|andamos)\s+(?:buscando|interesad[oa]s?)|ya\s+no\s+(?:busco|buscamos|necesito|necesitamos|ocupo|ocupamos|quiero|queremos)|no\s+(?:estoy|estamos|sigo|seguimos|ando|andamos)\s+buscando|(?:ya\s+)?no\s+(?:me|nos)\s+interesa(?:n)?|no\s+me\s+(?:escriba(?:n|s)?|mande(?:n|s)?|envie(?:n|s)?|contacte(?:n|s)?|llame(?:n|s)?|marque(?:n|s)?|moleste(?:n|s)?)|dej(?:a|en)\s+de\s+(?:escribir|mandar|enviar|contactar|molestar|llamar)|ya\s+no\s+quiero\s+(?:recibir|mas\s+mensajes|informacion|propiedades)|(?:darme|dame|me\s+da(?:s|n)?)\s+de\s+baja|elimina(?:me|r\s+mi)|quita(?:me|r\s+mi)|borra(?:me|r\s+mi)|numero\s+equivocado|equivocad[oa]|no\s+solicite)\b/;
+
+const INBOUND_HARD_STOP_EXACT_RE = /^(?:stop|baja|cancelar|unsubscribe)$/;
+
+const INBOUND_PAUSE_RE =
+	/\b(?:ahorita\s+no|ahora\s+no|por\s+ahora\s+no|por\s+el\s+momento\s+no|de\s+momento\s+no|todavia\s+no|aun\s+no|en\s+pausa|pause\s+(?:la|mi)|pausamos|suspendi(?:mos)?|pospusimos|mas\s+adelante|despues\s+(?:te\s+)?(?:aviso|busco|vemos|retomo)|en\s+unos\s+meses|el\s+proximo\s+ano|el\s+ano\s+que\s+viene|para\s+el\s+otro\s+ano|luego\s+(?:te\s+)?(?:aviso|escribo|busco)|yo\s+te\s+aviso|ahi\s+te\s+aviso)\b/;
+
+const INBOUND_TERSE_DECLINE_RE =
+	/^(?:(?:muchas\s+)?gracias,?\s+pero\s+no(?:\s+gracias)?|no,?\s*(?:muchas\s+)?gracias|gracias,?\s*no|no)$/;
+
+/**
+ * Clasifica si el último mensaje entrante del lead expresa pausa temporal ('pause' -> PAU)
+ * o desistimiento/ya resolvió/baja ('stop' -> IN). Regla global aplicable a cualquier etapa.
+ */
+export function classifyInboundStopIntent(raw: unknown): InboundStopClassification {
+	const original = String(raw ?? '').replace(/\s+/g, ' ').trim();
+	const norm = normalizeActionText(original).replace(/[.!?¡¿…]+/g, '').trim();
+	if (!norm) {
+		return { intent: 'none', reason: '', message: '' };
+	}
+
+	if (
+		INBOUND_TEMP_BUSY_ONLY_RE.test(norm) ||
+		INBOUND_SINGLE_PROP_REJECTION_RE.test(norm) ||
+		INBOUND_ACTIVE_OVERRIDE_RE.test(norm)
+	) {
+		return { intent: 'none', reason: '', message: original };
+	}
+
+	if (INBOUND_TEMP_STOP_LOOKING_RE.test(norm)) {
+		return {
+			intent: 'pause',
+			reason: 'El lead indicó que por ahora no está buscando.',
+			message: original
+		};
+	}
+
+	if (INBOUND_HARD_STOP_EXACT_RE.test(norm) || INBOUND_HARD_STOP_RE.test(norm)) {
+		return {
+			intent: 'stop',
+			reason: 'El lead indicó que ya resolvió, ya no busca o no desea seguimiento.',
+			message: original
+		};
+	}
+
+	if (INBOUND_PAUSE_RE.test(norm) || INBOUND_TERSE_DECLINE_RE.test(norm)) {
+		return {
+			intent: 'pause',
+			reason: 'El lead pidió esperar o declinó por el momento.',
+			message: original
+		};
+	}
+
+	return { intent: 'none', reason: '', message: original };
 }
 
 export function normalizePhoneKey(raw: unknown): string {
@@ -225,6 +303,8 @@ export function getContactActivitySnapshot(
 
 	let lastOutboundMs = baseOutbound;
 	let lastInboundMs = baseInbound;
+	let lastInboundText = '';
+	let lastInboundMsgMs = 0;
 	let lastBinnacleMs = 0;
 	let lastNonReactivationTouchMs = baseInbound;
 	let latestReactivationStepMs = 0;
@@ -237,6 +317,13 @@ export function getContactActivitySnapshot(
 		if (isInboundBinnacleEntry(b)) {
 			if (ms > lastInboundMs) lastInboundMs = ms;
 			if (ms > lastNonReactivationTouchMs) lastNonReactivationTouchMs = ms;
+			if (ms >= lastInboundMsgMs) {
+				const body = String(b?.comment || (b as any)?.summary || (b as any)?.content || '').trim();
+				if (body) {
+					lastInboundMsgMs = ms;
+					lastInboundText = body;
+				}
+			}
 		} else {
 			if (ms > lastOutboundMs) lastOutboundMs = ms;
 			if (isColdStep1Binnacle(b) || isColdStep2Binnacle(b)) {
@@ -376,11 +463,16 @@ export function getContactActivitySnapshot(
 
 	const lastTouchMs = Math.max(lastOutboundMs, lastInboundMs, lastBinnacleMs);
 	const hasUnansweredInbound = lastInboundMs > 0 && lastInboundMs > lastOutboundMs;
+	const inboundStop = lastInboundText
+		? classifyInboundStopIntent(lastInboundText)
+		: { intent: 'none' as InboundStopIntent, reason: '', message: '' };
 
 	return {
 		lastTouchMs,
 		lastOutboundMs,
 		lastInboundMs,
+		lastInboundText,
+		inboundStop,
 		hasUnansweredInbound,
 		callsWithoutReply,
 		lastCallMs,
@@ -525,6 +617,21 @@ export function evaluateColdReactivationState(
 			repliedAfterStep1 && activity.lastOutboundMs > activity.lastInboundMs;
 
 		if (repliedAfterStep1 && !advisorRepliedAfterInbound) {
+			// Regla global: si el lead respondió rechazando, pausando o diciendo que ya no busca, NUNCA pasar a Paso 2 con link /buscar
+			if (activity.inboundStop.intent !== 'none') {
+				return {
+					isUnifiedE3Flow: false,
+					isColdOver180Days: false,
+					isColdOver2y: false,
+					unansweredOutboundDays: activity.unansweredOutboundDays,
+					repliedToStep1: false,
+					waitingForStep2: false,
+					waitingAfterStep2: false,
+					daysSinceLastTouch,
+					lastStep1Ms,
+					lastStep2Ms
+				};
+			}
 			return {
 				isUnifiedE3Flow: true,
 				isColdOver180Days: isOver180Days,
@@ -705,6 +812,9 @@ export interface CopilotoCandidate {
 	daysSinceE4CheckIn?: number | null;
 	isPausedCheckIn?: boolean;
 	pausedReactivateAt?: number | null;
+	inboundStopIntent?: InboundStopIntent;
+	inboundStopReason?: string;
+	lastInboundText?: string;
 }
 
 export interface CopilotoPlanOptions {
@@ -891,17 +1001,23 @@ function buildCandidateRecord(
 		daysSinceE4CheckIn?: number | null;
 		isPausedCheckIn?: boolean;
 		pausedReactivateAt?: number | null;
+		inboundStopIntent?: InboundStopIntent;
+		inboundStopReason?: string;
+		lastInboundText?: string;
 	}
 ): CopilotoCandidate {
 	const fullName = `${contact.name || ''} ${contact.lastname || ''}`.trim() || 'Sin nombre';
 	const contactId = String(contact.id || '').trim();
 	const cleanBase = baseUrl.replace(/\/+$/, '');
+	const isStopOrPause =
+		extra?.inboundStopIntent === 'pause' || extra?.inboundStopIntent === 'stop';
 	const includeBuscarLink =
-		stage === 'E3' ||
-		Boolean(extra?.coldStep) ||
-		Boolean(extra?.isColdOver180Days) ||
-		Boolean(extra?.isPausedCheckIn) ||
-		Boolean(extra?.isE4SaturationCheckIn);
+		!isStopOrPause &&
+		(stage === 'E3' ||
+			Boolean(extra?.coldStep) ||
+			Boolean(extra?.isColdOver180Days) ||
+			Boolean(extra?.isPausedCheckIn) ||
+			Boolean(extra?.isE4SaturationCheckIn));
 	const mergedFixedNotes = Array.from(
 		new Set(
 			[String(contact.notes || '').trim(), String(contact.comContact || '').trim()].filter(Boolean)
@@ -947,6 +1063,9 @@ function buildCandidateRecord(
 		daysSinceE4CheckIn: extra?.daysSinceE4CheckIn,
 		isPausedCheckIn: extra?.isPausedCheckIn,
 		pausedReactivateAt: extra?.pausedReactivateAt,
+		inboundStopIntent: extra?.inboundStopIntent,
+		inboundStopReason: extra?.inboundStopReason,
+		lastInboundText: extra?.lastInboundText,
 		...(includeBuscarLink
 			? { e3FormUrl: `${cleanBase}/buscar?c=${encodeURIComponent(contactId)}` }
 			: {})
@@ -1072,6 +1191,21 @@ export function planCopilotoCandidates(
 			}
 			const contactId = String(contact.id || '').trim();
 			const contactBinnacles = binnaclesByContact.get(contactId) || [];
+			const pausedActivity = getContactActivitySnapshot(contact, contactBinnacles, existingTodos);
+			if (pausedActivity.hasUnansweredInbound && pausedActivity.inboundStop.intent === 'stop') {
+				pausedDuePool.push(
+					buildCandidateRecord(contact, 'PAU', 1, false, [], baseUrl, {
+						isPausedCheckIn: true,
+						pausedReactivateAt: pausedCheck.reactivateAtMs,
+						hasUnansweredInbound: true,
+						lastTouchMs: pausedActivity.lastTouchMs,
+						inboundStopIntent: 'stop',
+						inboundStopReason: pausedActivity.inboundStop.reason,
+						lastInboundText: pausedActivity.lastInboundText
+					})
+				);
+				continue;
+			}
 			if (isContactInGracePeriod(contact, contactBinnacles, gracePeriodMs, nowMs)) {
 				skippedGracePeriod++;
 				continue;
@@ -1098,6 +1232,33 @@ export function planCopilotoCandidates(
 		const within2y = isWithinMaxAgeYears(contact, 2, nowMs);
 		const activity = getContactActivitySnapshot(contact, contactBinnacles, existingTodos);
 		const createdAtMs = getContactCreatedAtMs((contact as any).createdAt);
+
+		// Regla global (CUALQUIER etapa): si la última respuesta entrante sin atender expresa pausa o no buscar,
+		// nunca enviar links de /buscar ni propiedades; generar tarjeta de confirmación PAU/IN.
+		if (activity.hasUnansweredInbound && activity.inboundStop.intent !== 'none') {
+			const stopStage: CopilotoStage = !within2y
+				? 'E3'
+				: badge.text === 'E4'
+					? 'E4'
+					: badge.text === 'E2'
+						? 'E2'
+						: badge.text === 'E1'
+							? 'E1'
+							: 'E3';
+			const stopRec = buildCandidateRecord(contact, stopStage, 1, !within2y, [], baseUrl, {
+				hasUnansweredInbound: true,
+				lastTouchMs: activity.lastTouchMs,
+				inboundStopIntent: activity.inboundStop.intent,
+				inboundStopReason: activity.inboundStop.reason,
+				lastInboundText: activity.lastInboundText
+			});
+			if (stopStage === 'E4') e4List.push(stopRec);
+			else if (stopStage === 'E2') e2List.push(stopRec);
+			else if (stopStage === 'E1') e1YesterdayList.push(stopRec);
+			else if (!within2y) e3ColdPool.push(stopRec);
+			else e3RecentPool.push(stopRec);
+			continue;
+		}
 
 		// E4 (Búsqueda Activa): todo el inventario compatible no enviado, con prioridad MH -> EB -> Sinergias.
 		// Enfriamiento diario de 20h para E4 (fast-track inmediato si responde; el envío manual desde ficha de propiedad recién subida rompe la regla).

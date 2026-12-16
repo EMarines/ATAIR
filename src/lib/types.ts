@@ -325,6 +325,9 @@ export interface CopilotoTodoMeta {
   e4SaturationStep?: 'recalibration_call' | 'post_checkin_inactive' | string;
   isPausedCheckIn?: boolean;
   pausedReactivateAt?: number | null;
+  inboundStopIntent?: 'none' | 'pause' | 'stop' | string;
+  inboundStopReason?: string;
+  lastInboundText?: string;
   proposedClose?: boolean;
   proposedCloseReason?: string;
   proposedCloseAt?: number;

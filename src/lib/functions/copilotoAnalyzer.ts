@@ -6,19 +6,21 @@ import {
 	E4_POST_CHECKIN_INACTIVE_DAYS,
 	POST_STEP2_INACTIVE_DAYS,
 	UNANSWERED_TOUCH_DAYS_TO_INACTIVE,
+	classifyInboundStopIntent,
 	evaluateColdReactivationState,
 	formatPropertyTypePhrase,
 	type CopilotoCandidate,
 	type CopilotoColdStep,
 	type CopilotoE4SaturationStep,
 	type CopilotoInactiveTrigger,
-	type CopilotoStage
+	type CopilotoStage,
+	type InboundStopIntent
 } from './copilotoPlanner';
 import { getContactCreatedAtMs } from './contactBadge';
 import { getS3ColleagueNotice } from './propertyMatching';
 
 export type CopilotoExecutionType = 'call' | 'whatsapp' | 'e3_form';
-export type CopilotoSuggestedStage = 'NONE' | 'E2' | 'E3' | 'E4' | 'IN';
+export type CopilotoSuggestedStage = 'NONE' | 'E2' | 'E3' | 'E4' | 'PAU' | 'IN';
 
 export const CIA_MAX_WHATSAPP_MESSAGES = 10;
 export const CIA_WHATSAPP_MSG_MAX_CHARS = 600;
@@ -49,6 +51,9 @@ export interface BinnacleSummary {
 	missingProfileFields: string[];
 	askIfSellingProperty: boolean;
 	shouldSuggestE3Drop: boolean;
+	lastInboundText?: string;
+	inboundStopIntent?: InboundStopIntent;
+	inboundStopReason?: string;
 }
 
 export interface CopilotoAnalyzedCard {
@@ -85,6 +90,9 @@ export interface CopilotoAnalyzedCard {
 	daysSinceE4CheckIn?: number | null;
 	isPausedCheckIn?: boolean;
 	pausedReactivateAt?: number | null;
+	inboundStopIntent?: InboundStopIntent;
+	inboundStopReason?: string;
+	lastInboundText?: string;
 }
 
 const GEMINI_RESPONSE_SCHEMA = {
@@ -126,8 +134,8 @@ const GEMINI_RESPONSE_SCHEMA = {
 		},
 		suggestedStageChange: {
 			type: 'STRING',
-			enum: ['NONE', 'E2', 'E3', 'E4', 'IN'],
-			description: 'Sugerir E3 si E1/E2 acumula >=2 llamadas o >30d sin avanzar; IN si pasaron >=7d tras Paso 2 de E3 sin respuesta; si no, NONE.'
+			enum: ['NONE', 'E2', 'E3', 'E4', 'PAU', 'IN'],
+			description: 'PAU si el lead pidió pausa/esperar o dijo "ahorita no"; IN si ya resolvió/ya no busca/pide baja o >=6-7d sin respuesta; E3 si E1/E2 acumula >=2 llamadas o >30d sin avanzar; si no, NONE.'
 		}
 	}
 };
@@ -293,16 +301,38 @@ export function summarizeContactBinnacles(
 
 	let lastInboundMs: number | null = candidate.lastResponseMs ?? null;
 	let lastOutboundMs: number | null = candidate.lastContactMs ?? null;
+	let latestInboundText = String(candidate.lastInboundText || '').trim();
+	let latestInboundTextMs = 0;
 
 	for (const item of sorted) {
 		const ms = parseBinnacleMs(item);
 		if (!ms) continue;
 		if (isInboundEntry(item)) {
 			if (!lastInboundMs || ms > lastInboundMs) lastInboundMs = ms;
+			if (ms >= latestInboundTextMs) {
+				const rawBody = String(item.comment || item.summary || (item as any).content || '').trim();
+				if (rawBody) {
+					latestInboundTextMs = ms;
+					latestInboundText = rawBody;
+				}
+			}
 		} else {
 			if (!lastOutboundMs || ms > lastOutboundMs) lastOutboundMs = ms;
 		}
 	}
+
+	const detectedStop = latestInboundText
+		? classifyInboundStopIntent(latestInboundText)
+		: { intent: 'none' as InboundStopIntent, reason: '', message: '' };
+	const inboundStopIntent: InboundStopIntent =
+		candidate.inboundStopIntent && candidate.inboundStopIntent !== 'none'
+			? candidate.inboundStopIntent
+			: detectedStop.intent;
+	const inboundStopReason = candidate.inboundStopReason || detectedStop.reason;
+	const hasUnansweredStopReply =
+		inboundStopIntent !== 'none' &&
+		(Boolean(candidate.inboundStopIntent && candidate.inboundStopIntent !== 'none') ||
+			(Boolean(lastInboundMs) && (!lastOutboundMs || (lastInboundMs ?? 0) > (lastOutboundMs ?? 0))));
 
 	const sinceMs = lastInboundMs ?? 0;
 	let callsWithoutReply = 0;
@@ -356,9 +386,16 @@ export function summarizeContactBinnacles(
 		coldState?.unansweredOutboundDays ?? candidate.unansweredOutboundDays ?? 0;
 	let repliedToStep1 = Boolean(coldState?.repliedToStep1 || candidate.repliedToStep1);
 
-	if (isColdEligibleStage && candidate.coldStep) {
+	if (isColdEligibleStage && candidate.coldStep && !hasUnansweredStopReply) {
 		isUnifiedE3Flow = true;
 		if (candidate.isColdOver180Days) isColdOver180Days = true;
+	}
+
+	if (hasUnansweredStopReply) {
+		isUnifiedE3Flow = false;
+		isColdOver180Days = false;
+		coldStep = undefined;
+		repliedToStep1 = false;
 	}
 
 	const completedColdStep2 =
@@ -439,6 +476,7 @@ export function summarizeContactBinnacles(
 		});
 
 	const shouldSuggestE3Drop =
+		!hasUnansweredStopReply &&
 		(candidate.stage === 'E1' || candidate.stage === 'E2') &&
 		coldStep !== 'step1_check' &&
 		!repliedToStep1 &&
@@ -449,7 +487,9 @@ export function summarizeContactBinnacles(
 
 	const missingProfileFields = getMissingIdealProfileFields(candidate);
 	const askIfSellingProperty =
-		candidate.stage === 'E4' && !hasAlreadyAskedIfSelling(candidate, sorted);
+		!hasUnansweredStopReply &&
+		candidate.stage === 'E4' &&
+		!hasAlreadyAskedIfSelling(candidate, sorted);
 
 	return {
 		totalEntries: sorted.length,
@@ -472,7 +512,10 @@ export function summarizeContactBinnacles(
 		repliedToStep1,
 		missingProfileFields,
 		askIfSellingProperty,
-		shouldSuggestE3Drop
+		shouldSuggestE3Drop,
+		lastInboundText: latestInboundText,
+		inboundStopIntent: hasUnansweredStopReply ? inboundStopIntent : 'none',
+		inboundStopReason: hasUnansweredStopReply ? inboundStopReason : ''
 	};
 }
 
@@ -487,6 +530,11 @@ function ensureRequiredLinksInDraft(
 	candidate: CopilotoCandidate,
 	summary?: BinnacleSummary
 ): string {
+	// Regla global (CUALQUIER etapa): si el lead respondió pausa o no buscar, NUNCA adjuntar links ni mensaje
+	if (summary?.inboundStopIntent && summary.inboundStopIntent !== 'none') {
+		return '';
+	}
+
 	// Regla #642/#643 y E4 +6d: tarjetas de depuración a Inactivo (IN) NO llevan mensaje de WhatsApp
 	if (
 		summary?.coldStep === 'post_step2_inactive' ||
@@ -555,6 +603,44 @@ export function buildFallbackCopilotoCard(
 	summary: BinnacleSummary
 ): CopilotoAnalyzedCard {
 	const firstName = candidate.name?.trim() || 'Hola';
+
+	// Regla global (CUALQUIER etapa): respuesta negativa o pausa temporal => tarjeta sin link ni borrador automático
+	if (summary.inboundStopIntent === 'pause' || summary.inboundStopIntent === 'stop') {
+		const isPause = summary.inboundStopIntent === 'pause';
+		const quoted = String(summary.lastInboundText || candidate.lastInboundText || '')
+			.replace(/\s+/g, ' ')
+			.trim()
+			.slice(0, 140);
+		const snippet = quoted ? `"${quoted}"` : '(respuesta negativa/pausa)';
+		return {
+			contactId: candidate.contactId,
+			fullName: candidate.fullName,
+			telephon: candidate.telephon,
+			stage: candidate.stage,
+			priority: candidate.priority,
+			taskTitle: `${isPause ? '⏸ Pausar 3m' : '🚫 Inactivar'} · ${candidate.fullName} — ${snippet}`.slice(0, 75),
+			action: isPause
+				? `No enviar links ni propiedades. Confirmar pausa de 3 meses (Etapa 7 · En Pausa) para ${candidate.fullName} por respuesta ${snippet}.`
+				: `No enviar links ni propiedades. Confirmar depuración a Etapa 8 · Inactivo (IN) para ${candidate.fullName} por respuesta ${snippet}.`,
+			objective: isPause
+				? 'Respetar que por ahora no busca y reprogramar un chequeo respetuoso en 3 meses sin saturar al contacto.'
+				: 'Detener el seguimiento inmediatamente y evitar futuros envíos a quien ya resolvió o no desea contacto.',
+			why: `Regla global de cualquier etapa: el último mensaje del lead fue ${snippet}. ${summary.inboundStopReason || ''}`.trim(),
+			recommendedExecution: 'whatsapp',
+			whatsappDraft: '',
+			suggestedStageChange: isPause ? 'PAU' : 'IN',
+			propertyIds: [],
+			propertyLinks: [],
+			e3FormUrl: '',
+			callsWithoutReply: summary.callsWithoutReply,
+			propertySendsWithoutReply: summary.propertySendsWithoutReply,
+			usedFallback: true,
+			inboundStopIntent: summary.inboundStopIntent,
+			inboundStopReason: summary.inboundStopReason,
+			lastInboundText: quoted
+		};
+	}
+
 	const propertyIds = candidate.matchedProperties.map((p) => p.public_id).filter(Boolean);
 	const propertyLinks = candidate.matchedProperties.map((p) => p.proposalUrl).filter(Boolean);
 	const e3FormUrl =
@@ -1159,6 +1245,7 @@ INSTRUCCIONES DE SALIDA:
 - PROHIBIDO REPETIR MENSAJES YA ENVIADOS: revisa la sección "ÚLTIMOS MENSAJES DE WHATSAPP"; nunca redactes un whatsappDraft igual ni casi idéntico a un mensaje previo (NOSOTROS → CLIENTE). Si ya se intentó un enfoque parecido sin respuesta, cambia el ángulo y la redacción.
 - RESPETA OBSERVACIONES FIJAS Y NOTAS: si la NOTA FIJA o las notas de bitácora muestran una preferencia clave (por ejemplo, tipo de inmueble distinto al campo estructurado, requisitos familiares o restricciones), refléjalo explícitamente en "why", "action" y "whatsappDraft".
 - CONTINUIDAD CONVERSACIONAL: si el cliente respondió en "ÚLTIMOS MENSAJES DE WHATSAPP" (CLIENTE → NOSOTROS), responde directamente a lo último que comentó.
+- REGLA GLOBAL SUPREMA (CUALQUIER ETAPA — E1, E2, E3, E4, PAU): si el último mensaje del cliente dice que por ahora no busca, quiere esperar/pausar, "no gracias", "ahorita no", "ya compré/renté", "ya no busco" o pide no recibir mensajes, PROHIBIDO incluir /buscar o links de propiedades, PROHIBIDO sugerir E4, deja whatsappDraft="" y sugiere suggestedStageChange="PAU" (temporal) o "IN" (definitivo).
 - En whatsappDraft: tono cercano, profesional, sin hashtags; si el paso es Paso 1 (>180d) NO incluyas ningún URL ni link; si hay links requeridos (PROPIEDADES o LINK HERRAMIENTA DE BÚSQUEDA en Paso 2 / E3), inclúyelos literalmente sin modificarlos.${s3NoticePrompt ? '\n- Aviso obligatorio de sinergia S3: incluye claramente en el texto que ' + (s3NoticePrompt.includes('algunas') ? 'algunas de estas propiedades son de compañeros con quienes hacemos sinergia.' : 'la(s) propiedad(es) S3 son de compañeros con quienes hacemos sinergia.') : ''}
 - Si etapa es E1 o E2 y "¿Cumple criterio de caída a E3?" es SÍ (y NO es Paso 1 >180d), pon suggestedStageChange="E3" y explícalo en "why".`;
 }
@@ -1172,8 +1259,9 @@ export async function analyzeCandidateWithGemini(
 	const summary = summarizeContactBinnacles(binnacles, candidate);
 	const fallback = buildFallbackCopilotoCard(candidate, summary);
 
-	// Regla determinística (#642/#643 y E4 +6d): tarjetas de depuración a Inactivo salen directas sin mensaje ni llamada a Gemini
+	// Regla determinística global (cualquier etapa): respuesta de pausa/rechazo, #642/#643 y E4 +6d salen directas sin LLM ni links
 	if (
+		(summary.inboundStopIntent && summary.inboundStopIntent !== 'none') ||
 		summary.coldStep === 'post_step2_inactive' ||
 		candidate.e4SaturationStep === 'post_checkin_inactive'
 	) {
@@ -1235,6 +1323,7 @@ export async function analyzeCandidateWithGemini(
 				parsed.suggestedStageChange === 'E2' ||
 				parsed.suggestedStageChange === 'E3' ||
 				parsed.suggestedStageChange === 'E4' ||
+				parsed.suggestedStageChange === 'PAU' ||
 				parsed.suggestedStageChange === 'IN' ||
 				parsed.suggestedStageChange === 'NONE'
 					? parsed.suggestedStageChange
@@ -1245,6 +1334,12 @@ export async function analyzeCandidateWithGemini(
 				Boolean(candidate.isE4SaturationCheckIn) &&
 				candidate.e4SaturationStep === 'recalibration_call';
 
+			const isStopOrPauseByModel = suggestedStage === 'PAU' || suggestedStage === 'IN';
+			const rawModelDraft = String(parsed.whatsappDraft || (isStopOrPauseByModel ? '' : fallback.whatsappDraft));
+			const safeDraft = isStopOrPauseByModel
+				? rawModelDraft.replace(/https?:\/\/\S+/gi, '').replace(/\n{3,}/g, '\n\n').trim()
+				: ensureRequiredLinksInDraft(rawModelDraft, candidate, summary);
+
 			return {
 				...fallback,
 				taskTitle: String(parsed.taskTitle || fallback.taskTitle).trim().slice(0, 85),
@@ -1252,15 +1347,12 @@ export async function analyzeCandidateWithGemini(
 				objective: String(parsed.objective || fallback.objective).trim(),
 				why: String(parsed.why || fallback.why).trim(),
 				recommendedExecution: isE4RecalibrationCall ? 'call' : execType,
-				whatsappDraft: ensureRequiredLinksInDraft(
-					parsed.whatsappDraft || fallback.whatsappDraft,
-					candidate,
-					summary
-				),
+				whatsappDraft: safeDraft,
 				suggestedStageChange:
 					summary.coldStep === 'step1_check' || isE4RecalibrationCall
 						? 'NONE'
 						: suggestedStage,
+				...(isStopOrPauseByModel ? { propertyIds: [], propertyLinks: [], e3FormUrl: '' } : {}),
 				usedFallback: false
 			};
 		} catch {

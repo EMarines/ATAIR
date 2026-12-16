@@ -27,9 +27,13 @@
 	}
 
 	$: meta = (todoItem.copilotoMeta || {}) as CopilotoTodoMeta;
+	$: isStopOrPauseCard =
+		(meta.inboundStopIntent === 'pause' || meta.inboundStopIntent === 'stop') &&
+		!draftText.trim();
 	$: isInactiveOnlyCard =
 		(meta.coldStep === 'post_step2_inactive' ||
-			meta.e4SaturationStep === 'post_checkin_inactive') &&
+			meta.e4SaturationStep === 'post_checkin_inactive' ||
+			isStopOrPauseCard) &&
 		!draftText.trim();
 
 	let lastTodoId = todoItem?.id || '';
@@ -480,6 +484,15 @@
 			{#if meta.telephon}
 				<span class="lead-phone">📞 {meta.telephon}</span>
 			{/if}
+			{#if meta.inboundStopIntent === 'pause' || meta.inboundStopIntent === 'stop'}
+				<span class="e4-sat-pill" title="Regla global para cualquier etapa ante respuesta de pausa o no búsqueda">
+					{#if meta.inboundStopIntent === 'pause'}
+						⏸ Respondió pausa → PAU
+					{:else}
+						🚫 Respondió no buscar → IN
+					{/if}
+				</span>
+			{/if}
 			{#if meta.isE4SaturationCheckIn}
 				<span class="e4-sat-pill" title="Candado anti-saturación E4 (#624)">
 					{#if meta.e4SaturationStep === 'post_checkin_inactive'}
@@ -566,25 +579,44 @@
 		{#if isInactiveOnlyCard}
 			<div class="inactive-only-box">
 				<div class="inactive-only-text">
-					{#if meta.e4SaturationStep === 'post_checkin_inactive'}
+					{#if meta.inboundStopIntent === 'pause'}
+						⏸ El lead respondió que por ahora no busca ({meta.lastInboundText ? `"${meta.lastInboundText}"` : 'pausa'}). <strong>Regla global:</strong> no enviar links ni propiedades; confirma si deseas pausarlo 3 meses (<strong>PAU</strong>).
+					{:else if meta.inboundStopIntent === 'stop'}
+						🚫 El lead indicó que ya resolvió o no desea seguimiento ({meta.lastInboundText ? `"${meta.lastInboundText}"` : 'baja'}). <strong>Regla global:</strong> no enviar links ni propiedades; confirma si deseas pasarlo a <strong>Inactivo (IN)</strong>.
+					{:else if meta.e4SaturationStep === 'post_checkin_inactive'}
 						🚫 Sin reacción tras 3 rondas de propiedades, llamada/chequeo de recalibración y 6 días de espera. No es necesario enviar otro mensaje; confirma si deseas marcarlo como <strong>Inactivo (IN)</strong>.
 					{:else}
 						🚫 Ciclo de seguimiento agotado sin respuesta. No es necesario enviar otro mensaje; solo márcalo como <strong>Inactivo (IN)</strong>.
 					{/if}
 				</div>
 				<div class="inactive-only-actions">
-					<button type="button" class="btn-exec btn-inactive-primary" on:click={applySuggestedStageChange} disabled={isBusy}>
-						🚫 Mover a Inactivo (IN)
-					</button>
-					<button
-						type="button"
-						class="btn-exec btn-pause"
-						on:click={pauseContact3Months}
-						disabled={isBusy}
-						title="O pausarlo 3 meses si indicó que retoma después"
-					>
-						⏸️ Pausar 3m
-					</button>
+					{#if meta.inboundStopIntent === 'pause'}
+						<button type="button" class="btn-exec btn-pause" on:click={pauseContact3Months} disabled={isBusy}>
+							⏸️ Pausar 3 meses (PAU)
+						</button>
+						<button
+							type="button"
+							class="btn-exec btn-inactive-primary"
+							on:click={markContactInactiveDefinitive}
+							disabled={isBusy}
+							title="O marcar como inactivo definitivo si ya no buscará"
+						>
+							🚫 Mover a Inactivo (IN)
+						</button>
+					{:else}
+						<button type="button" class="btn-exec btn-inactive-primary" on:click={applySuggestedStageChange} disabled={isBusy}>
+							🚫 Mover a Inactivo (IN)
+						</button>
+						<button
+							type="button"
+							class="btn-exec btn-pause"
+							on:click={pauseContact3Months}
+							disabled={isBusy}
+							title="O pausarlo 3 meses si indicó que retoma después"
+						>
+							⏸️ Pausar 3m
+						</button>
+					{/if}
 				</div>
 			</div>
 		{:else}
