@@ -827,6 +827,7 @@ export interface CopilotoPlanOptions {
 	gracePeriodHours?: number;
 	isRefill?: boolean;
 	refillScale?: number;
+	includeColdOver2y?: boolean;
 	nowMs?: number;
 	runDate?: string;
 	baseUrl?: string;
@@ -1115,6 +1116,8 @@ export function planCopilotoCandidates(
 	const baseE3 = Math.max(0, Number(options.e3Quota ?? 2));
 	const basePau = Math.max(0, Number(options.pauQuota ?? 3));
 	const baseMaxTotal = Math.max(1, Number(options.maxTotalCandidates ?? 27));
+	// Congelar envíos en frío >2 años (salvo respuestas entrantes positivas/pendientes o includeColdOver2y=true)
+	const includeColdOver2y = Boolean(options.includeColdOver2y ?? false);
 
 	const e1Quota = isRefill ? Math.max(1, Math.round(baseE1 * effectiveScale)) : baseE1;
 	const e2Quota = isRefill ? Math.max(1, Math.round(baseE2 * effectiveScale)) : baseE2;
@@ -1407,8 +1410,14 @@ export function planCopilotoCandidates(
 					}
 				: undefined;
 
-		// Leads con más de 2 años (o sin fecha) se tratan como E3 en cola fría
+		// Leads con más de 2 años (o sin fecha): solo entran si respondieron (inbound/replied) o si includeColdOver2y=true
 		if (!within2y) {
+			const hasPositiveOrPendingReply = Boolean(
+				activity.hasUnansweredInbound || coldExtra?.repliedToStep1
+			);
+			if (!includeColdOver2y && !hasPositiveOrPendingReply) {
+				continue;
+			}
 			e3ColdPool.push(buildCandidateRecord(contact, 'E3', 4, isOver2yNoTouch, [], baseUrl, coldExtra));
 			continue;
 		}

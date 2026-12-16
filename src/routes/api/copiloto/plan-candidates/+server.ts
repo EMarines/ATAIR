@@ -22,6 +22,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			gracePeriodHours?: number;
 			isRefill?: boolean;
 			refillScale?: number;
+			includeColdOver2y?: boolean;
 		} = {};
 		try {
 			body = await request.json();
@@ -64,6 +65,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			body.refillScale > 0
 				? body.refillScale
 				: 0.5;
+		const includeColdOver2y = body?.includeColdOver2y === true;
 
 		const [contactsSnap, propertiesSnap, binnaclesSnap, todosSnap] = await Promise.all([
 			getDocs(collection(db, 'contacts')),
@@ -99,6 +101,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			gracePeriodHours,
 			isRefill,
 			refillScale,
+			includeColdOver2y,
 			baseUrl: 'https://matchhome.vercel.app'
 		});
 
