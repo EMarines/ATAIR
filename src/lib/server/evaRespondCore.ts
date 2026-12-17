@@ -402,7 +402,7 @@ export function buildStructuredHandoffSummary(params: {
 		`Motivo: ${params.reason}`,
 		params.publicId ? `Propiedad: ${params.publicId}` : 'Propiedad: Sin vincular',
 		`Mensaje: "${String(params.combinedText || '').slice(0, 220)}"`,
-		`Ficha ATAIR: https://atair.app/contact/${params.contactId}`
+		`Ficha ATAIR: https://atair.vercel.app/contact/${params.contactId}`
 	].join('\n');
 }
 

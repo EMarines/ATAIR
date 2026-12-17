@@ -265,7 +265,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 		const contactName = `${contact.name || ''} ${contact.lastname || ''}`.trim() || 'Lead WhatsApp';
 		const contactPhone = String(contact.telephon || contact.phone || contact.phoneLast10 || '');
-		const contactUrl = `https://atair.app/contact/${contactId}`;
+		const contactUrl = `https://atair.vercel.app/contact/${contactId}`;
 
 		// 2. Si un humano ya pausó a Eva, no intervenir
 		if (Number(contact.evaPausedUntilMs || 0) > nowMs) {
