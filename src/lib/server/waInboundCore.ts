@@ -1,0 +1,507 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { Contact, WaEvent } from '$lib/types';
+import type { RawIncomingMedia } from '$lib/server/waEventsAdmin';
+
+type AuditStatus = NonNullable<WaEvent['auditStatus']>;
+type WaAdAttribution = NonNullable<Contact['waAdAttribution']>;
+
+export const PUBLIC_ID_REGEX = /\b((?:MH|EB)-[A-Z0-9][A-Z0-9-]*)\b/i;
+export const SERVICE_WINDOW_MS = 24 * 3600_000;
+export const FREE_ENTRY_WINDOW_MS = 72 * 3600_000;
+export const EVA_HUMAN_PAUSE_MS = 24 * 3600_000;
+export const EVA_SENDING_RACE_MS = 15_000;
+
+export interface ParsedReferral {
+  sourceType?: string;
+  sourceId?: string;
+  sourceUrl?: string;
+  headline?: string;
+  body?: string;
+  ctwaClid?: string;
+  adId?: string;
+  adName?: string;
+  campaignId?: string;
+  campaignName?: string;
+  adSetName?: string;
+}
+
+export interface ParsedInboundEvent {
+  kind: 'message' | 'ignored';
+  reason?: string;
+  source: 'zernio' | 'meta' | 'legacy';
+  direction: 'inbound' | 'outbound';
+  isEcho: boolean;
+  phone: string;
+  profileName?: string;
+  text: string;
+  messageId?: string;
+  conversationId?: string;
+  timestampMs: number;
+  referral?: ParsedReferral;
+  mediaItems: RawIncomingMedia[];
+}
+
+export function normalizeTimestampMs(raw: unknown, fallbackMs = Date.now()): number {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 1e12 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const asNum = Number(raw);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 1e12 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return fallbackMs;
+}
+
+export function normalizePhoneLast10(raw: string | undefined | null): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (digits.length >= 10) return digits.slice(-10);
+  return digits;
+}
+
+export function buildPhoneVariants(raw: string | undefined | null): string[] {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return [];
+  const last10 = digits.length >= 10 ? digits.slice(-10) : digits;
+  const variants = new Set<string>([
+    digits,
+    last10,
+    `52${last10}`,
+    `521${last10}`,
+    `+52${last10}`,
+    `+521${last10}`
+  ]);
+  return Array.from(variants).filter(Boolean);
+}
+
+/**
+ * Verifica firma HMAC-SHA256 de Zernio (`X-Zernio-Signature`) usando comparación en tiempo constante.
+ */
+export function verifyZernioSignature(
+  rawBody: string,
+  signatureHeader: string | null | undefined,
+  secret: string | undefined
+): boolean {
+  const cleanSecret = secret?.trim();
+  if (!cleanSecret) return false;
+  const rawSig = signatureHeader?.trim();
+  if (!rawSig) return false;
+
+  const providedHex = rawSig.replace(/^sha256=/i, '').trim().toLowerCase();
+  const expectedHex = createHmac('sha256', cleanSecret)
+    .update(rawBody, 'utf8')
+    .digest('hex')
+    .toLowerCase();
+
+  if (providedHex.length !== expectedHex.length) return false;
+  try {
+    return timingSafeEqual(
+      Buffer.from(providedHex, 'utf8'),
+      Buffer.from(expectedHex, 'utf8')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractReferralFromAny(
+  referralRaw: Record<string, unknown> | undefined,
+  adRaw: Record<string, unknown> | undefined,
+  topCtwaClid?: unknown
+): ParsedReferral | undefined {
+  const ctwaClid =
+    String(
+      referralRaw?.ctwa_clid ||
+        referralRaw?.ctwaClid ||
+        topCtwaClid ||
+        ''
+    ).trim() || undefined;
+
+  if (!referralRaw && !adRaw && !ctwaClid) return undefined;
+
+  return {
+    sourceType: referralRaw?.source_type ? String(referralRaw.source_type) : undefined,
+    sourceId: referralRaw?.source_id ? String(referralRaw.source_id) : undefined,
+    sourceUrl: referralRaw?.source_url ? String(referralRaw.source_url) : undefined,
+    headline: referralRaw?.headline ? String(referralRaw.headline) : undefined,
+    body: referralRaw?.body ? String(referralRaw.body) : undefined,
+    ctwaClid,
+    adId: adRaw?.adId ? String(adRaw.adId) : undefined,
+    adName: adRaw?.name ? String(adRaw.name) : undefined,
+    campaignId: adRaw?.campaignId ? String(adRaw.campaignId) : undefined,
+    campaignName: adRaw?.campaignName ? String(adRaw.campaignName) : undefined,
+    adSetName: adRaw?.adSetName ? String(adRaw.adSetName) : undefined
+  };
+}
+
+export function hasValidReferral(referral: ParsedReferral | undefined): boolean {
+  if (!referral) return false;
+  return Boolean(
+    referral.ctwaClid ||
+      referral.sourceId ||
+      referral.sourceUrl ||
+      referral.headline ||
+      referral.adId
+  );
+}
+
+function extractZernioMedia(msg: Record<string, unknown>): RawIncomingMedia[] {
+  const items: RawIncomingMedia[] = [];
+  const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+  for (const att of attachments) {
+    if (!att || typeof att !== 'object') continue;
+    const rec = att as Record<string, unknown>;
+    const url = String(rec.url || rec.mediaUrl || '').trim();
+    if (!url) continue;
+    items.push({
+      url,
+      mimeType: rec.mimeType ? String(rec.mimeType) : undefined,
+      filename: rec.filename ? String(rec.filename) : undefined,
+      caption: rec.caption ? String(rec.caption) : undefined
+    });
+  }
+  const singleUrl = String(msg.mediaUrl || '').trim();
+  if (singleUrl && !items.some((i) => i.url === singleUrl)) {
+    items.push({
+      url: singleUrl,
+      mimeType: msg.mimeType ? String(msg.mimeType) : undefined,
+      caption: msg.caption ? String(msg.caption) : undefined
+    });
+  }
+  return items;
+}
+
+function extractMetaText(msg: Record<string, unknown>): string {
+  const textObj = msg.text as Record<string, unknown> | string | undefined;
+  if (typeof textObj === 'string') return textObj;
+  if (textObj && typeof textObj.body === 'string') return textObj.body;
+  const button = msg.button as Record<string, unknown> | undefined;
+  if (button && typeof button.text === 'string') return button.text;
+  const interactive = msg.interactive as Record<string, unknown> | undefined;
+  const reply = (interactive?.button_reply || interactive?.list_reply) as
+    | Record<string, unknown>
+    | undefined;
+  if (reply && typeof reply.title === 'string') return reply.title;
+  const type = String(msg.type || '');
+  const media = msg[type] as Record<string, unknown> | undefined;
+  if (media && typeof media.caption === 'string') return media.caption;
+  return '';
+}
+
+export function parseInboundWebhookPayload(
+  payload: Record<string, unknown>,
+  nowMs = Date.now()
+): ParsedInboundEvent[] {
+  // 1. Zernio webhook format
+  if (typeof payload.event === 'string') {
+    const eventName = payload.event.trim();
+    if (
+      eventName === 'message.delivered' ||
+      eventName === 'message.read' ||
+      eventName === 'status' ||
+      (eventName.startsWith('message.') &&
+        eventName !== 'message.received' &&
+        eventName !== 'message.sent')
+    ) {
+      return [
+        {
+          kind: 'ignored',
+          reason: `zernio_noise_${eventName}`,
+          source: 'zernio',
+          direction: 'outbound',
+          isEcho: false,
+          phone: '',
+          text: '',
+          timestampMs: nowMs,
+          mediaItems: []
+        }
+      ];
+    }
+
+    const data = (payload.data && typeof payload.data === 'object'
+      ? payload.data
+      : payload) as Record<string, unknown>;
+    const msg = ((data.message && typeof data.message === 'object' ? data.message : data) ||
+      {}) as Record<string, unknown>;
+    const conv = ((data.conversation && typeof data.conversation === 'object'
+      ? data.conversation
+      : payload.conversation) || {}) as Record<string, unknown>;
+    const metadata = ((data.metadata && typeof data.metadata === 'object'
+      ? data.metadata
+      : payload.metadata) || {}) as Record<string, unknown>;
+
+    const isSentEcho = eventName === 'message.sent';
+    const direction: 'inbound' | 'outbound' = isSentEcho ? 'outbound' : 'inbound';
+    const phone = isSentEcho
+      ? String(msg.to || conv.participantPhone || msg.recipient || '').trim()
+      : String(msg.from || conv.participantPhone || '').trim();
+
+    const textObj = msg.text as Record<string, unknown> | string | undefined;
+    const text =
+      typeof textObj === 'string'
+        ? textObj
+        : typeof textObj?.body === 'string'
+          ? textObj.body
+          : String(msg.caption || msg.body || '').trim();
+
+    const referral = extractReferralFromAny(
+      (metadata.referral || msg.referral) as Record<string, unknown> | undefined,
+      metadata.ad as Record<string, unknown> | undefined,
+      metadata.ctwa_clid
+    );
+
+    return [
+      {
+        kind: 'message',
+        source: 'zernio',
+        direction,
+        isEcho: isSentEcho,
+        phone,
+        profileName: conv.participantName ? String(conv.participantName) : undefined,
+        text,
+        messageId: msg.id ? String(msg.id) : payload.messageId ? String(payload.messageId) : undefined,
+        conversationId:
+          (data.conversationId || payload.conversationId || conv.id)
+            ? String(data.conversationId || payload.conversationId || conv.id)
+            : undefined,
+        timestampMs: normalizeTimestampMs(msg.timestamp || data.timestamp || payload.timestamp, nowMs),
+        referral,
+        mediaItems: extractZernioMedia(msg)
+      }
+    ];
+  }
+
+  // 2. Meta Cloud API webhook format
+  if (Array.isArray(payload.entry)) {
+    const events: ParsedInboundEvent[] = [];
+    for (const entry of payload.entry) {
+      if (!entry || typeof entry !== 'object') continue;
+      const changes = Array.isArray((entry as Record<string, unknown>).changes)
+        ? ((entry as Record<string, unknown>).changes as Record<string, unknown>[])
+        : [];
+
+      for (const change of changes) {
+        const field = String(change.field || '');
+        const value = (change.value && typeof change.value === 'object'
+          ? change.value
+          : {}) as Record<string, unknown>;
+
+        if (field === 'smb_message_echoes' && Array.isArray(value.message_echoes)) {
+          for (const echo of value.message_echoes as Record<string, unknown>[]) {
+            events.push({
+              kind: 'message',
+              source: 'meta',
+              direction: 'outbound',
+              isEcho: true,
+              phone: String(echo.to || '').trim(),
+              text: extractMetaText(echo),
+              messageId: echo.id ? String(echo.id) : undefined,
+              timestampMs: normalizeTimestampMs(echo.timestamp, nowMs),
+              mediaItems: []
+            });
+          }
+          continue;
+        }
+
+        if (Array.isArray(value.messages) && value.messages.length > 0) {
+          const contacts = Array.isArray(value.contacts)
+            ? (value.contacts as Record<string, unknown>[])
+            : [];
+          const profile = contacts[0]?.profile as Record<string, unknown> | undefined;
+          const profileName = profile?.name ? String(profile.name) : undefined;
+
+          for (const msg of value.messages as Record<string, unknown>[]) {
+            const referral = extractReferralFromAny(
+              msg.referral as Record<string, unknown> | undefined,
+              undefined
+            );
+            events.push({
+              kind: 'message',
+              source: 'meta',
+              direction: 'inbound',
+              isEcho: false,
+              phone: String(msg.from || '').trim(),
+              profileName,
+              text: extractMetaText(msg),
+              messageId: msg.id ? String(msg.id) : undefined,
+              timestampMs: normalizeTimestampMs(msg.timestamp, nowMs),
+              referral,
+              mediaItems: []
+            });
+          }
+          continue;
+        }
+
+        if (Array.isArray(value.statuses) && value.statuses.length > 0) {
+          events.push({
+            kind: 'ignored',
+            reason: 'meta_status_noise',
+            source: 'meta',
+            direction: 'outbound',
+            isEcho: false,
+            phone: '',
+            text: '',
+            timestampMs: nowMs,
+            mediaItems: []
+          });
+        }
+      }
+    }
+    return events;
+  }
+
+  // 3. Legacy direct JSON payload
+  if (payload.phone) {
+    const dir = payload.direction === 'outbound' ? 'outbound' : 'inbound';
+    return [
+      {
+        kind: 'message',
+        source: 'legacy',
+        direction: dir,
+        isEcho: dir === 'outbound',
+        phone: String(payload.phone || '').trim(),
+        profileName: payload.name ? String(payload.name) : undefined,
+        text: String(payload.text || '').trim(),
+        messageId: payload.messageId ? String(payload.messageId) : undefined,
+        timestampMs: normalizeTimestampMs(payload.timestamp, nowMs),
+        mediaItems: []
+      }
+    ];
+  }
+
+  return [];
+}
+
+export interface ContactCandidate {
+  id: string;
+  data: Partial<Contact> & Record<string, unknown>;
+}
+
+export function pickBestContactMatch(candidates: ContactCandidate[]): {
+  contact: ContactCandidate | null;
+  hasDuplicates: boolean;
+  auditStatus: AuditStatus | undefined;
+} {
+  if (candidates.length === 0) {
+    return { contact: null, hasDuplicates: false, auditStatus: undefined };
+  }
+  const sorted = [...candidates].sort((a, b) => {
+    const aActive = a.data.isActive !== false ? 1 : 0;
+    const bActive = b.data.isActive !== false ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+
+    const aTs = Number(a.data.lastResponse || a.data.lastContact || a.data.createdAt || 0);
+    const bTs = Number(b.data.lastResponse || b.data.lastContact || b.data.createdAt || 0);
+    return bTs - aTs;
+  });
+
+  const hasDuplicates = candidates.length > 1;
+  return {
+    contact: sorted[0],
+    hasDuplicates,
+    auditStatus: hasDuplicates ? 'needs_review' : undefined
+  };
+}
+
+export function shouldAutoCreateContact(params: {
+  direction: 'inbound' | 'outbound';
+  text: string;
+  referral?: ParsedReferral;
+  autoCreateAllUnknown?: boolean;
+}): {
+  create: boolean;
+  reason: 'ad_referral' | 'public_id' | 'auto_create_all' | 'ignored';
+  matchedPublicId?: string;
+} {
+  if (params.direction !== 'inbound') {
+    return { create: false, reason: 'ignored' };
+  }
+  if (hasValidReferral(params.referral)) {
+    return { create: true, reason: 'ad_referral' };
+  }
+  const match = params.text.match(PUBLIC_ID_REGEX);
+  if (match?.[1]) {
+    return { create: true, reason: 'public_id', matchedPublicId: match[1].toUpperCase() };
+  }
+  if (params.autoCreateAllUnknown) {
+    return { create: true, reason: 'auto_create_all' };
+  }
+  return { create: false, reason: 'ignored' };
+}
+
+export function evaluateEchoOrigin(params: {
+  ledgerExists: boolean;
+  evaSendingAtMs?: number;
+  timestampMs: number;
+}): { isHumanEcho: boolean; reason: string } {
+  if (params.ledgerExists) {
+    return { isHumanEcho: false, reason: 'outbound_ledger' };
+  }
+  if (
+    typeof params.evaSendingAtMs === 'number' &&
+    params.evaSendingAtMs > 0 &&
+    Math.abs(params.timestampMs - params.evaSendingAtMs) <= EVA_SENDING_RACE_MS
+  ) {
+    return { isHumanEcho: false, reason: 'eva_sending_race_guard' };
+  }
+  return { isHumanEcho: true, reason: 'human_mobile_echo' };
+}
+
+export function buildInboundContactPatch(params: {
+  existing: Partial<Contact> & Record<string, unknown>;
+  event: ParsedInboundEvent;
+  phoneLast10: string;
+}): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
+    lastResponse: params.event.timestampMs,
+    waServiceWindowUntilMs: params.event.timestampMs + SERVICE_WINDOW_MS
+  };
+
+  if (!params.existing.phoneLast10 && params.phoneLast10) {
+    patch.phoneLast10 = params.phoneLast10;
+  }
+  if (params.event.conversationId) {
+    patch.waConversationId = params.event.conversationId;
+  }
+
+  if (hasValidReferral(params.event.referral)) {
+    const r = params.event.referral!;
+    const attribution: WaAdAttribution = {
+      sourceType: r.sourceType || 'ad',
+      sourceId: r.sourceId || r.adId,
+      sourceUrl: r.sourceUrl,
+      headline: r.headline,
+      body: r.body,
+      ctwaClid: r.ctwaClid,
+      campaignId: r.campaignId,
+      campaignName: r.campaignName,
+      adSetName: r.adSetName,
+      capturedAtMs: params.event.timestampMs
+    };
+    patch.waLastAdEntryMs = params.event.timestampMs;
+    patch.waAdAttribution = attribution;
+  }
+
+  return patch;
+}
+
+export function buildHumanEchoContactPatch(params: {
+  existing: Partial<Contact> & Record<string, unknown>;
+  timestampMs: number;
+}): Record<string, unknown> {
+  const patch: Record<string, unknown> = {
+    lastContact: params.timestampMs,
+    evaPausedUntilMs: params.timestampMs + EVA_HUMAN_PAUSE_MS,
+    evaTurnCount: 0
+  };
+
+  const lastAdEntryMs = Number(params.existing.waLastAdEntryMs || 0);
+  if (lastAdEntryMs > 0 && params.timestampMs - lastAdEntryMs <= SERVICE_WINDOW_MS) {
+    patch.waFreeEntryWindowUntilMs = lastAdEntryMs + FREE_ENTRY_WINDOW_MS;
+  }
+
+  return patch;
+}

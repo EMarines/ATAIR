@@ -42,7 +42,11 @@ export function normalizeProperty(raw: any, docId?: string): Property {
 		? raw.locaProperty
 		: (zonaGeografica ? [zonaGeografica] : []);
 
-	// Ubicación / Colonia / Dirección física
+	const showExactLocation =
+		(raw.show_exact_location ??
+			(raw.location && typeof raw.location === 'object' ? raw.location.show_exact_location : undefined)) === true;
+
+	// Ubicación / Colonia / Zona (no exponer raw.direccion si show_exact_location !== true)
 	let location: string = 'Sin Dirección';
 	if (typeof raw.colonia === 'string' && raw.colonia.trim() !== '') {
 		location = raw.colonia;
@@ -50,7 +54,7 @@ export function normalizeProperty(raw: any, docId?: string): Property {
 		location = raw.location;
 	} else if (raw.location && typeof raw.location === 'object' && raw.location.name) {
 		location = raw.location.name;
-	} else if (typeof raw.direccion === 'string' && raw.direccion.trim() !== '') {
+	} else if (showExactLocation && typeof raw.direccion === 'string' && raw.direccion.trim() !== '') {
 		location = raw.direccion;
 	} else if (typeof raw.ubicacion === 'string' && raw.ubicacion.trim() !== '' && !tagToUbicacion(raw.ubicacion)) {
 		location = raw.ubicacion;
@@ -204,6 +208,9 @@ export function normalizeProperty(raw: any, docId?: string): Property {
 		budget: price,
 		location,
 		colonia: location,
+		show_exact_location: showExactLocation,
+		associatedId: String(raw.associatedId || '').trim(),
+		plazaId: String(raw.plazaId || '').trim(),
 		zona: zonaGeografica,
 		ubicacion: zonaGeografica || location,
 		locaProperty,

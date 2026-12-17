@@ -41,6 +41,7 @@
 	"dependencies": {
 		"@sveltejs/adapter-node": "^5.5.4",
 		"firebase": "^11.6.0",
+		"firebase-admin": "^13.10.0",
 		"uuid": "^11.0.5",
 		"zimmerframe": "^1.1.0"
 	}

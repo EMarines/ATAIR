@@ -44,6 +44,31 @@ export interface Contact {
   googleContactId?: string;     // ID del contacto en Google Contacts
   googleSyncedAt?: number;      // Timestamp de última sincronización
   googleSyncStatus?: 'pending' | 'synced' | 'error';  // Estado de sincronización
+  // 🧭 ATAIR Connect (Zernio / Meta Ads CTWA / Eva)
+  plazaId?: string;
+  associatedId?: string;
+  phoneLast10?: string;
+  waConversationId?: string;
+  waServiceWindowUntilMs?: number;
+  waLastAdEntryMs?: number;
+  waFreeEntryWindowUntilMs?: number;
+  waAdAttribution?: {
+    sourceType: string;
+    sourceId?: string;
+    headline?: string;
+    body?: string;
+    sourceUrl?: string;
+    ctwaClid?: string;
+    campaignId?: string;
+    campaignName?: string;
+    adSetName?: string;
+    capturedAtMs: number;
+  };
+  evaSendingAtMs?: number;
+  evaPausedUntilMs?: number;
+  evaLastSentAtMs?: number;
+  evaTurnCount?: number;
+  isTestLead?: boolean;
 }
 
 export interface PropertyFB {
@@ -153,7 +178,10 @@ export interface Property {
   created_at?: number | string,
   description?: string,
   half_bathrooms?: number,
-  location?: string | { name: string },  //Colonia
+  location?: string | { name: string; show_exact_location?: boolean },  //Colonia
+  show_exact_location?: boolean,
+  associatedId?: string,
+  plazaId?: string,
   lot_size?: number,
   parking_spaces?: number,
   price?: number,
@@ -260,6 +288,10 @@ export interface Binnacle {
   mediaMimeType?: string;
   mediaFilename?: string;
   summary?: string;
+  actorType?: 'human' | 'agent' | 'system';
+  actorId?: string;
+  evidence?: string;
+  auditStatus?: 'ok' | 'needs_review' | 'blocked';
 }
 
 export interface WaAttachment {
@@ -290,6 +322,14 @@ export interface WaEvent {
   binnacleId?: string;
   createdAt: number;
   updatedAt?: number;
+  status?: 'processing' | 'ready_to_forward' | 'forwarded';
+  processingStartedAtMs?: number;
+  n8nForwardRequired?: boolean;
+  n8nForwardedAtMs?: number | null;
+  actorType?: 'human' | 'agent' | 'system';
+  actorId?: string;
+  evidence?: string;
+  auditStatus?: 'ok' | 'needs_review' | 'blocked';
 }
 
 export interface CopilotoTodoMeta {

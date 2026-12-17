@@ -221,6 +221,23 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // 🔒 Colecciones internas de backend (acceso exclusivo vía firebase-admin en SvelteKit/Vercel)
+    match /eva_debounce/{docId} {
+      allow read, write: if false;
+    }
+
+    match /wa_outbound_ledger/{docId} {
+      allow read, write: if false;
+    }
+
+    match /ad_property_map/{docId} {
+      allow read, write: if false;
+    }
+
+    match /system_config/{docId} {
+      allow read, write: if false;
+    }
+
     // Regla de salvaguarda para el resto de colecciones
     match /{document=**} {
       allow read, write: if isAuthenticated();
