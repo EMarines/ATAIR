@@ -5,6 +5,7 @@ import type { Contact, Property, Binnacle } from '$lib/types';
 import { isStage4ForBroadcast, isStage4Base, isWithinMaxAgeYears } from '$lib/functions/contactBadge';
 import { isPausedProperty, isPaymentModeCompatible } from '$lib/functions/propertyMatching';
 import { notifications } from '$lib/stores/notificationStore';
+import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
 
 export interface BroadcastQueueItem {
 	key: string; // `${propertyPublicId}::${contactId}`
@@ -141,9 +142,10 @@ async function processQueue(): Promise<void> {
 		}
 
 		try {
+			const headers = await getFirebaseAuthHeaders();
 			const response = await fetch('/api/whatsapp/send', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers,
 				body: JSON.stringify({
 					contact,
 					property,

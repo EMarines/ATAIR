@@ -17,6 +17,7 @@
 	import InputNumber from './InputNumber.svelte';
 	import CardProperty from './CardProperty.svelte';
 	import Button from './Button.svelte';
+	import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
 	import {
 		typeContacts,
 		operationalContactRoles,
@@ -817,13 +818,15 @@
 
 		console.log('🚀 Triggering WhatsApp Automation...');
 		try {
-			// Usamos endpoint relativo para que funcione en dev y prod
+			// Usamos endpoint relativo para que funcione en dev y prod con Firebase ID Token
+			const headers = await getFirebaseAuthHeaders();
 			const response = await fetch('/api/whatsapp/send', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers,
 				body: JSON.stringify({
 					contact: { ...contactData, isNew },
-					property: propertyData
+					property: propertyData,
+					mode: 'welcome'
 				})
 			});
 			const result = await response.json();

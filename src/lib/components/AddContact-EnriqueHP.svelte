@@ -18,6 +18,7 @@
 		CardProperty,
 		Button
 	} from '$components';
+	import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
 	import {
 		typeContacts,
 		modeContact,
@@ -550,13 +551,15 @@
 
 		console.log('🚀 Triggering WA Automation...');
 		try {
-			// Usamos endpoint relativo para que funcione en dev y prod
+			// Usamos endpoint relativo para que funcione en dev y prod con Firebase ID Token
+			const headers = await getFirebaseAuthHeaders();
 			const response = await fetch('/api/whatsapp/send', {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
+				headers,
 				body: JSON.stringify({
 					contact: contactData,
-					property: propertyData
+					property: propertyData,
+					mode: 'welcome'
 				})
 			});
 			const result = await response.json();

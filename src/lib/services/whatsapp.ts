@@ -1,102 +1,241 @@
 import { env } from '$env/dynamic/private';
+import { getFirebaseAdmin } from '$lib/server/firebaseAdmin';
+import {
+	extractZernioMessageId,
+	formatPhoneForZernio,
+	type WaSendOrigin
+} from '$lib/server/waSendCore';
 
-const GRAPH_API_VERSION = 'v21.0';
-const BASE_URL = `https://graph.facebook.com/${GRAPH_API_VERSION}`;
+const DEFAULT_ZERNIO_BASE_URL = 'https://zernio.com/api/v1';
 
-/**
- * Sends a WhatsApp Template message using the Meta Cloud API.
- * @param to recipient phone number (with country code)
- * @param templateName name of the template in Meta Business Manager
- * @param languageCode language code (e.g., 'es_MX', 'en_US')
- * @param components array of template components (body parameters, header, etc.)
- */
-export async function sendTemplateMessage(
-    to: string,
-    templateName: string,
-    languageCode: string = 'es_MX',
-    components: any[] = []
-) {
-    if (!env.META_PHONE_ID || !env.META_ACCESS_TOKEN) {
-        throw new Error('Missing Meta Cloud API credentials (META_PHONE_ID or META_ACCESS_TOKEN)');
-    }
+export interface SendZernioMessageParams {
+	to: string;
+	type: 'text' | 'template';
+	text?: string;
+	templateName?: string;
+	languageCode?: string;
+	components?: any[];
+	conversationId?: string | null;
+	contactId?: string | null;
+	origin?: WaSendOrigin;
+	actorId?: string;
+	fetchImpl?: typeof fetch;
+}
 
-    const url = `${BASE_URL}/${env.META_PHONE_ID}/messages`;
-
-    const templatePayload: Record<string, any> = {
-        name: templateName,
-        language: {
-            code: languageCode
-        }
-    };
-
-    if (Array.isArray(components) && components.length > 0) {
-        templatePayload.components = components;
-    }
-
-    const body = {
-        messaging_product: 'whatsapp',
-        to: to,
-        type: 'template',
-        template: templatePayload
-    };
-
-    console.log(`[WhatsApp Service] Sending template '${templateName}' to ${to}`);
-
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-            'Authorization': `Bearer ${env.META_ACCESS_TOKEN}`,
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(body)
-    });
-
-    if (!response.ok) {
-        const errorData = await response.json();
-        console.error('[WhatsApp Service] Error:', JSON.stringify(errorData, null, 2));
-        throw new Error(`WhatsApp API Error: ${errorData.error?.message || response.statusText}`);
-    }
-
-    const data = await response.json();
-    console.log('[WhatsApp Service] Success:', data);
-    return data;
+export interface SendZernioMessageResult {
+	wamid?: string;
+	conversationId?: string;
+	to: string;
+	provider: 'zernio';
+	raw: Record<string, any>;
 }
 
 /**
- * Sends a helper text message (Warning: Only works if the 24h conversation window is open)
- * To initiate a conversation, you MUST use sendTemplateMessage.
+ * Proveedor único de salida WhatsApp (Zernio API v1).
+ * - Si `origin === 'eva'` y existe `contactId`, pre-escribe `evaSendingAtMs` ANTES del fetch
+ *   para blindar el race condition contra el webhook de ecos (`smb_message_echoes` / `message.sent`).
+ * - Registra el `wamid` saliente en `wa_outbound_ledger/{wamid}` y actualiza `lastContact`.
  */
-export async function sendTextMessage(to: string, text: string) {
-     if (!env.META_PHONE_ID || !env.META_ACCESS_TOKEN) {
-        throw new Error('Missing Meta Cloud API credentials');
-    }
+export async function sendZernioMessage(
+	params: SendZernioMessageParams
+): Promise<SendZernioMessageResult> {
+	const apiKey = env.ZERNIO_API_KEY?.trim();
+	const accountId = env.ZERNIO_ACCOUNT_ID?.trim();
+	if (!apiKey || !accountId) {
+		throw new Error('Missing Zernio API credentials (ZERNIO_API_KEY or ZERNIO_ACCOUNT_ID)');
+	}
 
-    const url = `${BASE_URL}/${env.META_PHONE_ID}/messages`;
+	const to = formatPhoneForZernio(params.to);
+	if (to.length < 10) {
+		throw new Error(`Número telefónico inválido para Zernio (${params.to})`);
+	}
 
-    const body = {
-        messaging_product: 'whatsapp',
-        recipient_type: "individual",
-        to: to,
-        type: 'text',
-        text: {
-            preview_url: false,
-            body: text
-        }
-    };
+	const origin: WaSendOrigin = params.origin ?? 'crm_manual';
+	const admin = getFirebaseAdmin();
+	const nowBeforeSendMs = Date.now();
 
-    const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-            'Authorization': `Bearer ${env.META_ACCESS_TOKEN}`,
-            'Content-Type': 'application/json'
-        },
-        body: JSON.stringify(body)
-    });
+	// 1. Pre-escribir evaSendingAtMs ANTES del fetch para evitar auto-silencio por eco rápido
+	if (origin === 'eva' && params.contactId && admin) {
+		await admin.db
+			.collection('contacts')
+			.doc(params.contactId)
+			.set({ evaSendingAtMs: nowBeforeSendMs }, { merge: true });
+	}
 
-     if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(`WhatsApp API Error: ${errorData.error?.message || response.statusText}`);
-    }
+	const baseUrl = (env.ZERNIO_API_BASE_URL?.trim() || DEFAULT_ZERNIO_BASE_URL).replace(/\/+$/, '');
+	const endpoint =
+		env.ZERNIO_MESSAGES_ENDPOINT?.trim() ||
+		(params.conversationId
+			? `${baseUrl}/inbox/conversations/${encodeURIComponent(params.conversationId)}/messages`
+			: `${baseUrl}/inbox/messages`);
 
-    return await response.json();
+	const payload: Record<string, any> = {
+		accountId,
+		platform: 'whatsapp',
+		to,
+		...(params.conversationId ? { conversationId: params.conversationId } : {})
+	};
+
+	if (params.type === 'template') {
+		if (!params.templateName?.trim()) {
+			throw new Error('Missing templateName for WhatsApp template message');
+		}
+		payload.type = 'template';
+		payload.template = {
+			name: params.templateName.trim(),
+			language: { code: params.languageCode || 'es_MX' },
+			...(Array.isArray(params.components) && params.components.length > 0
+				? { components: params.components }
+				: {})
+		};
+	} else {
+		const cleanText = String(params.text || '').trim();
+		if (!cleanText) {
+			throw new Error('Missing text body for WhatsApp text message');
+		}
+		payload.type = 'text';
+		payload.text = { body: cleanText };
+		payload.message = cleanText;
+	}
+
+	const fetchFn = params.fetchImpl ?? fetch;
+	const response = await fetchFn(endpoint, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${apiKey}`,
+			'Content-Type': 'application/json'
+		},
+		body: JSON.stringify(payload),
+		signal: AbortSignal.timeout(12_000)
+	});
+
+	let data: Record<string, any> = {};
+	try {
+		data = (await response.json()) as Record<string, any>;
+	} catch {
+		data = {};
+	}
+
+	if (!response.ok) {
+		const msg =
+			data?.error?.message ||
+			data?.message ||
+			(typeof data?.error === 'string' ? data.error : response.statusText);
+		throw new Error(`Zernio API Error (${response.status}): ${msg}`);
+	}
+
+	const wamid = extractZernioMessageId(data);
+	const resolvedConversationId =
+		String(data?.conversationId || data?.conversation?.id || params.conversationId || '').trim() ||
+		undefined;
+	const sentAtMs = Date.now();
+
+	// 2. Persistir wa_outbound_ledger/{wamid} y actualizar timestamps del contacto
+	if (admin) {
+		const writes: Promise<unknown>[] = [];
+
+		if (wamid) {
+			writes.push(
+				admin.db
+					.collection('wa_outbound_ledger')
+					.doc(wamid)
+					.set(
+						{
+							wamid,
+							contactId: params.contactId ?? null,
+							to,
+							origin,
+							actorId: params.actorId ?? origin,
+							type: params.type,
+							templateName: params.templateName ?? null,
+							conversationId: resolvedConversationId ?? null,
+							createdAtMs: sentAtMs
+						},
+						{ merge: true }
+					)
+			);
+		}
+
+		if (params.contactId) {
+			const contactPatch: Record<string, unknown> = {
+				lastContact: sentAtMs
+			};
+			if (resolvedConversationId) {
+				contactPatch.waConversationId = resolvedConversationId;
+			}
+			if (origin === 'eva') {
+				contactPatch.evaLastSentAtMs = sentAtMs;
+			}
+			writes.push(
+				admin.db
+					.collection('contacts')
+					.doc(params.contactId)
+					.set(contactPatch, { merge: true })
+			);
+		}
+
+		if (writes.length > 0) {
+			await Promise.allSettled(writes);
+		}
+	}
+
+	return {
+		wamid,
+		conversationId: resolvedConversationId,
+		to,
+		provider: 'zernio',
+		raw: data
+	};
+}
+
+/**
+ * Wrapper compatible para envío de plantillas vía Zernio.
+ */
+export async function sendTemplateMessage(
+	to: string,
+	templateName: string,
+	languageCode: string = 'es_MX',
+	components: any[] = [],
+	meta?: {
+		contactId?: string | null;
+		conversationId?: string | null;
+		origin?: WaSendOrigin;
+		actorId?: string;
+	}
+) {
+	return sendZernioMessage({
+		to,
+		type: 'template',
+		templateName,
+		languageCode,
+		components,
+		contactId: meta?.contactId,
+		conversationId: meta?.conversationId,
+		origin: meta?.origin ?? 'crm_welcome',
+		actorId: meta?.actorId
+	});
+}
+
+/**
+ * Wrapper compatible para envío de texto libre dentro de ventana 24h/72h vía Zernio.
+ */
+export async function sendTextMessage(
+	to: string,
+	text: string,
+	meta?: {
+		contactId?: string | null;
+		conversationId?: string | null;
+		origin?: WaSendOrigin;
+		actorId?: string;
+	}
+) {
+	return sendZernioMessage({
+		to,
+		type: 'text',
+		text,
+		contactId: meta?.contactId,
+		conversationId: meta?.conversationId,
+		origin: meta?.origin ?? 'crm_manual',
+		actorId: meta?.actorId
+	});
 }
