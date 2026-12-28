@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Contact, Property } from '$lib/types';
 import { classifyInboundStopIntent } from '$lib/functions/copilotoPlanner';
+import { getContactBadgeInfo } from '$lib/functions/contactBadge';
 import { isAvailableProperty, isPaymentModeCompatible } from '$lib/functions/propertyMatching';
 import { getProposalUrl } from '$lib/functions/urlUtils';
 import { PUBLIC_ID_REGEX } from '$lib/server/waInboundCore';
@@ -130,6 +131,9 @@ export function isLikelyAutomatedBotMessage(text: string): boolean {
 const CITA_RE =
 	/\b(?:cita|agendar|agendamos|visita|visitar|visitarla|ver\s+la\s+(?:casa|propiedad|depa|depto|terreno|bodega|local)|verla|conocerla|recorrido|ir\s+a\s+ver|podemos\s+ver|cuando\s+(?:la\s+)?(?:puedo|podemos)\s+ver|ma[nñ]ana\s+a\s+las|hoy\s+a\s+las)\b/i;
 
+const CITA_NEGATION_RE =
+	/\b(?:(?:todav[ií]a|a[uú]n|de\s+momento|por\s+ahora|por\s+el\s+momento)?\s*no\s+(?:quiero|necesito|busco|puedo|deseo|ocupo)(?:\s+\w+){0,2}\s+(?:una\s+|la\s+)?(?:cita|visita|verla|recorrido)|no\s+(?:me\s+)?interesa\s+(?:una\s+|la\s+)?(?:cita|visita|verla)|sin\s+(?:cita|visita)|no\s+agend(?:ar|emos)|despu[eé]s\s+(?:agendamos|vemos\s+la\s+cita|te\s+digo\s+para\s+la\s+cita)|luego\s+(?:agendamos|vemos\s+la\s+cita|la\s+vemos)|m[aá]s\s+adelante\s+(?:la\s+vemos|agendamos|visita|cita))\b/i;
+
 const REGATEO_RE =
 	/\b(?:cu[aá]nto\s+es\s+lo\s+menos|lo\s+menos|negociable|negociar|descuento|rebaja|bajar(?:le)?\s+el\s+precio|ofrezco|te\s+ofrezco|mi\s+oferta|aceptan\s+oferta|me\s+la\s+dejan\s+en|precio\s+final|tratar\s+el\s+precio)\b/i;
 
@@ -156,7 +160,7 @@ export function detectHumanHandoffTrigger(
 ): HandoffEvaluation {
 	const text = String(combinedText || '').trim();
 
-	if (CITA_RE.test(text)) {
+	if (CITA_RE.test(text) && !CITA_NEGATION_RE.test(text)) {
 		return {
 			triggered: true,
 			reason: 'cita',
@@ -287,8 +291,8 @@ export function buildPropertyGroundingContext(params: {
 		`- Precio: ${priceLabel}`,
 		`- Zona/Colonia: ${safeLocation}`,
 		`- Dirección exacta permitida: ${showExact ? 'SÍ' : 'NO (PROHIBIDO dar calle o número exacto; solo mencionar zona/colonia)'}`,
-		`- Recámaras: ${prop.bedrooms ?? 'N/D'} | Baños: ${prop.bathrooms ?? 'N/D'} | Estacionamientos: ${prop.park ?? 'N/D'}`,
-		`- Terreno: ${prop.areaTotal ?? 'N/D'} m² | Construcción: ${prop.areaBuilding ?? 'N/D'} m²`,
+		`- Recámaras: ${prop.bedrooms ?? 'N/D'} | Baños: ${prop.bathrooms ?? 'N/D'} | Estacionamientos: ${prop.parking_spaces ?? prop.park ?? 'N/D'}`,
+		`- Terreno: ${prop.lot_size ?? prop.areaTotal ?? 'N/D'} m² | Construcción: ${prop.construction_size ?? prop.areaBuilding ?? 'N/D'} m²`,
 		`- Enlace oficial de ficha y fotos: ${proposalUrl}`
 	];
 
@@ -408,4 +412,80 @@ export function buildStructuredHandoffSummary(params: {
 
 export function evaluateStopOrPauseIntent(combinedText: string) {
 	return classifyInboundStopIntent(combinedText);
+}
+
+const EVA_ALLOWED_BADGES = new Set(['E1', 'E2', 'E3', 'E4', 'A1', 'A2']);
+
+/**
+ * Compuerta de elegibilidad de Eva v2:
+ * Solo atiende compradores/arrendatarios activos (`E1–E4`, `A1`, `A2`).
+ * Bloquea automáticamente `E5`, `E6`, `OW`, agentes (`S1`/`S2`/`S3`/`MH`), `NA`, `INV`, `PAU` e `IN`.
+ */
+export function evaluateEvaContactEligibility(
+	contact: Partial<Contact> | null | undefined
+): { eligible: boolean; badge: string; reason?: string } {
+	if (!contact) {
+		return { eligible: false, badge: 'NONE', reason: 'missing_contact' };
+	}
+	if (contact.isActive === false) {
+		const badge = getContactBadgeInfo(contact as Contact);
+		return { eligible: false, badge: badge.text, reason: 'inactive_contact' };
+	}
+	const badge = getContactBadgeInfo(contact as Contact);
+	if (badge.isAgent) {
+		return { eligible: false, badge: badge.text, reason: 'agent_or_colleague' };
+	}
+	if (badge.isOwner) {
+		return { eligible: false, badge: badge.text, reason: 'owner_role' };
+	}
+	if (badge.isOther) {
+		return { eligible: false, badge: badge.text, reason: 'other_role' };
+	}
+	if (badge.isInvestor) {
+		return { eligible: false, badge: badge.text, reason: 'investor_role' };
+	}
+	if (!EVA_ALLOWED_BADGES.has(badge.text)) {
+		return { eligible: false, badge: badge.text, reason: `stage_excluded_${badge.text}` };
+	}
+	return { eligible: true, badge: badge.text };
+}
+
+/**
+ * Horario de silencio Pushover Priority 2 en Chihuahua (`America/Chihuahua`):
+ * - 08:00 a 20:59 hora local: Priority 2 (rompe modo silencio para citas).
+ * - 21:00 a 07:59 hora local: baja a Priority 0 (aviso silencioso).
+ */
+export function resolvePushoverPriorityForChihuahua(
+	basePriority: 0 | 2,
+	nowMs = Date.now()
+): {
+	priority: 0 | 2;
+	quietHoursDowngraded: boolean;
+	isQuietHours: boolean;
+	chihuahuaHour: number;
+} {
+	const hourPart = new Intl.DateTimeFormat('en-US', {
+		timeZone: 'America/Chihuahua',
+		hour: 'numeric',
+		hour12: false
+	}).format(new Date(nowMs));
+	let chihuahuaHour = parseInt(hourPart, 10);
+	if (!Number.isFinite(chihuahuaHour) || chihuahuaHour === 24) {
+		chihuahuaHour = 0;
+	}
+	const isQuietHours = chihuahuaHour < 8 || chihuahuaHour >= 21;
+	if (basePriority === 2 && isQuietHours) {
+		return {
+			priority: 0,
+			quietHoursDowngraded: true,
+			isQuietHours: true,
+			chihuahuaHour
+		};
+	}
+	return {
+		priority: basePriority,
+		quietHoursDowngraded: false,
+		isQuietHours,
+		chihuahuaHour
+	};
 }

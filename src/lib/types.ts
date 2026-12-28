@@ -69,6 +69,14 @@ export interface Contact {
   evaLastSentAtMs?: number;
   evaTurnCount?: number;
   isTestLead?: boolean;
+  evaProfile?: {
+    urgency?: 'inmediata' | '1_3_meses' | '3_6_meses' | 'explorando' | null;
+    preApproved?: boolean | null;
+    hasPropertyToSell?: boolean | null;
+    coloniaQuery?: string | null;
+    lastQualifiedAtMs?: number;
+    lastIntent?: string;
+  };
 }
 
 export interface PropertyFB {
@@ -292,6 +300,8 @@ export interface Binnacle {
   actorId?: string;
   evidence?: string;
   auditStatus?: 'ok' | 'needs_review' | 'blocked';
+  transcript?: string;
+  transcribedBy?: string;
 }
 
 export interface WaAttachment {
@@ -330,6 +340,8 @@ export interface WaEvent {
   actorId?: string;
   evidence?: string;
   auditStatus?: 'ok' | 'needs_review' | 'blocked';
+  transcript?: string;
+  transcribedBy?: string;
 }
 
 export interface CopilotoTodoMeta {

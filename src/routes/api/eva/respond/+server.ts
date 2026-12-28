@@ -1,20 +1,20 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
-import type { Firestore } from 'firebase-admin/firestore';
-import type { Contact, Property } from '$lib/types';
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
+import type { Contact, Property, WaAttachment } from '$lib/types';
 import { getFirebaseAdmin } from '$lib/server/firebaseAdmin';
 import { normalizeProperty } from '$lib/functions/normalizeProperty';
+import { getProposalUrl } from '$lib/functions/urlUtils';
 import { sendZernioMessage } from '$lib/services/whatsapp';
 import { sendPushoverAlert, type PushoverNotificationPayload } from '$lib/server/pushover';
 import {
-	buildEvaSystemPrompt,
-	buildFallbackEvaReply,
 	buildPropertyGroundingContext,
+	buildSearchFormUrl,
 	buildStructuredHandoffSummary,
-	detectHumanHandoffTrigger,
 	EVA_HANDOFF_PAUSE_MS,
 	EVA_LOCK_LEASE_MS,
 	evaluateDebounceWindow,
+	evaluateEvaContactEligibility,
 	evaluatePreFlightBeforeSend,
 	evaluateStopOrPauseIntent,
 	extractPublicIdFromText,
@@ -22,15 +22,38 @@ import {
 	resolveAutonomyMode,
 	verifyInternalSecret
 } from '$lib/server/evaRespondCore';
+import {
+	buildEvaV2FallbackReply,
+	buildEvaV2HandoffSummary,
+	buildEvaV2ReplyPrompt,
+	formatConversationHistoryForPrompt,
+	getIsoWeekKey,
+	mergeExtractedProfileIntoContact,
+	normalizeAudioMimeType,
+	rankAndSelectEvaInventory,
+	resolveHandoffFromAnalysis,
+	type EvaHistoryMessage,
+	type EvaInventorySearchResult
+} from '$lib/server/evaV2Core';
+import { loadEvaCatalogCached, verifyPropertiesStillAvailable } from '$lib/server/evaInventory';
+import {
+	analyzeLeadTurnWithGemini,
+	composeEvaV2ReplyWithGemini,
+	loadAudioClipsForGemini
+} from '$lib/server/evaV2Brain';
 
 async function resolveGroundedProperty(
 	db: Firestore,
+	candidatePublicId: string | undefined,
 	combinedText: string,
 	contact: Partial<Contact> & Record<string, unknown>
 ): Promise<Partial<Property> | null> {
 	let targetPublicId =
+		(candidatePublicId ? candidatePublicId.trim().toUpperCase() : undefined) ||
 		extractPublicIdFromText(combinedText) ||
-		(typeof contact.matchedPublicId === 'string' ? contact.matchedPublicId.trim().toUpperCase() : undefined);
+		(typeof contact.matchedPublicId === 'string'
+			? contact.matchedPublicId.trim().toUpperCase()
+			: undefined);
 
 	// Fallback a mapeo de anuncio Meta (`ad_property_map/{sourceId}`)
 	if (!targetPublicId && contact.waAdAttribution?.sourceId) {
@@ -67,50 +90,26 @@ async function resolveGroundedProperty(
 	return null;
 }
 
-async function generateEvaReplyWithGemini(params: {
-	systemPrompt: string;
-	userMessage: string;
-	fallbackReply: string;
-}): Promise<{ reply: string; modelUsed: string }> {
-	const apiKey = (env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY || '').trim();
-	if (!apiKey) {
-		return { reply: params.fallbackReply, modelUsed: 'fallback_no_key' };
-	}
-
-	const models = ['gemini-2.5-flash-lite', 'gemini-2.0-flash'];
-	for (const model of models) {
-		try {
-			const res = await fetch(
-				`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
-				{
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						systemInstruction: { parts: [{ text: params.systemPrompt }] },
-						contents: [{ role: 'user', parts: [{ text: params.userMessage }] }],
-						generationConfig: {
-							temperature: 0.35,
-							maxOutputTokens: 220
-						}
-					}),
-					signal: AbortSignal.timeout(9_000)
-				}
-			);
-
-			if (!res.ok) continue;
-			const data = (await res.json()) as Record<string, any>;
-			const text = String(
-				data?.candidates?.[0]?.content?.parts?.[0]?.text || ''
-			).trim();
-			if (text) {
-				return { reply: text, modelUsed: model };
-			}
-		} catch {
-			// Intentar siguiente modelo o caer a fallback seguro
+async function incrementEvaTelemetry(
+	db: Firestore,
+	nowMs: number,
+	counters: Record<string, number>
+): Promise<void> {
+	const weekKey = getIsoWeekKey(nowMs);
+	const payload: Record<string, unknown> = {
+		weekKey,
+		updatedAtMs: nowMs
+	};
+	for (const [k, v] of Object.entries(counters)) {
+		if (v) {
+			payload[k] = FieldValue.increment(v);
 		}
 	}
-
-	return { reply: params.fallbackReply, modelUsed: 'fallback_error' };
+	await db
+		.collection('system_config')
+		.doc(`eva_telemetry_${weekKey}`)
+		.set(payload, { merge: true })
+		.catch((err) => console.warn('[Eva v2 Telemetry] Error actualizando contador semanal:', err));
 }
 
 async function releaseDebounceBatch(
@@ -245,6 +244,7 @@ export const POST: RequestHandler = async ({ request }) => {
 	}
 
 	const consumedIds = lockResult.pendingEventIds;
+	const consumedIdSet = new Set(consumedIds);
 	const combinedText = lockResult.pendingTexts.join('\n').trim();
 
 	try {
@@ -267,26 +267,229 @@ export const POST: RequestHandler = async ({ request }) => {
 		const contactPhone = String(contact.telephon || contact.phone || contact.phoneLast10 || '');
 		const contactUrl = `https://atair.vercel.app/contact/${contactId}`;
 
-		// 2. Si un humano ya pausó a Eva, no intervenir
+		// 2. Compuerta de elegibilidad Eva v2: SOLO E1–E4, A1, A2 activos
+		const eligibility = evaluateEvaContactEligibility(contact);
+		if (!eligibility.eligible) {
+			await incrementEvaTelemetry(admin.db, nowMs, {
+				turnsTotal: 1,
+				skippedIneligible: 1
+			});
+			return json({
+				ok: true,
+				status: 'skipped_ineligible',
+				autonomyMode,
+				badge: eligibility.badge,
+				reason: eligibility.reason
+			});
+		}
+
+		// 3. Si un humano ya pausó a Eva, no intervenir
 		if (Number(contact.evaPausedUntilMs || 0) > nowMs) {
 			return json({ ok: true, status: 'skipped_human_paused', autonomyMode });
 		}
 
-		// 3. Filtro anti-bot (contestadoras automáticas)
+		// 4. Filtro anti-bot (contestadoras automáticas)
 		if (isLikelyAutomatedBotMessage(combinedText)) {
 			return json({ ok: true, status: 'skipped_bot_detected', autonomyMode });
 		}
 
-		// 4. Stop / Pause intent -> silencio total + Pushover Priority 0
-		const stopCheck = evaluateStopOrPauseIntent(combinedText);
-		if (stopCheck.intent === 'stop' || stopCheck.intent === 'pause') {
+		// 5. Leer historial reciente de `wa_events` + audios del turno actual
+		const waEventsSnap = await admin.db
+			.collection('contacts')
+			.doc(contactId)
+			.collection('wa_events')
+			.orderBy('timestampMs', 'desc')
+			.limit(14)
+			.get();
+
+		const historyMessages: EvaHistoryMessage[] = [];
+		const currentAudioAttachments: WaAttachment[] = [];
+		const currentAudioEventIds: string[] = [];
+
+		for (const docSnap of waEventsSnap.docs) {
+			const d = (docSnap.data() || {}) as Record<string, unknown>;
+			const attachments = Array.isArray(d.attachments) ? (d.attachments as WaAttachment[]) : [];
+			if (consumedIdSet.has(docSnap.id)) {
+				const audioAtts = attachments.filter(
+					(att) => att?.mediaType === 'audio' || normalizeAudioMimeType(att?.mimeType) !== null
+				);
+				if (audioAtts.length > 0) {
+					currentAudioAttachments.push(...audioAtts);
+					currentAudioEventIds.push(docSnap.id);
+				}
+				continue;
+			}
+			historyMessages.push({
+				id: docSnap.id,
+				direction: d.direction === 'outbound' ? 'outbound' : 'inbound',
+				channel: typeof d.channel === 'string' ? d.channel : undefined,
+				actorType:
+					d.actorType === 'human' || d.actorType === 'agent' || d.actorType === 'system'
+						? d.actorType
+						: undefined,
+				actorId: typeof d.actorId === 'string' ? d.actorId : undefined,
+				text: typeof d.text === 'string' ? d.text : '',
+				transcript: typeof d.transcript === 'string' ? d.transcript : undefined,
+				timestampMs: Number(d.timestampMs || d.createdAt || 0),
+				attachments
+			});
+		}
+
+		const historyText = formatConversationHistoryForPrompt(historyMessages, 10);
+		const audioClips = await loadAudioClipsForGemini(admin.bucket, currentAudioAttachments);
+
+		// 6. Si no hay texto ni audio (ej. sticker o imagen sin pie), evitar alucinar
+		if (!combinedText && audioClips.length === 0) {
+			const mediaFallbackReply =
+				'¡Recibido! ¿Me podrías escribir en breve o mandarme nota de voz con lo que buscas para ayudarte mejor?';
+			if (autonomyMode !== 'autonomous') {
+				await Promise.allSettled([
+					admin.db
+						.collection('contacts')
+						.doc(contactId)
+						.collection('binnacles')
+						.doc(`eva_draft_${nowMs}`)
+						.set({
+							date: nowMs,
+							createdAt: nowMs,
+							timestamp: nowMs,
+							to: contactId,
+							action: 'eva_draft_reply',
+							comment: `[Borrador Eva v2 · ${autonomyMode} · multimedia] ${mediaFallbackReply}`,
+							actorType: 'agent',
+							actorId: 'eva_v2_draft',
+							auditStatus: 'ok',
+							evidence: JSON.stringify({ autonomyMode, reason: 'non_text_non_audio_turn' })
+						}),
+					incrementEvaTelemetry(admin.db, nowMs, { turnsTotal: 1, draftsSaved: 1 })
+				]);
+				return json({
+					ok: true,
+					status: 'draft_saved',
+					autonomyMode,
+					reply: mediaFallbackReply,
+					reason: 'non_text_non_audio_turn'
+				});
+			}
+
+			const freshSnap = await admin.db.collection('contacts').doc(contactId).get();
+			const preFlight = evaluatePreFlightBeforeSend({
+				contact: (freshSnap.data() || contact) as Partial<Contact>,
+				nowMs: Date.now()
+			});
+			if (!preFlight.canSend) {
+				return json({ ok: true, status: preFlight.reason || 'aborted_preflight', autonomyMode });
+			}
+
+			const sendRes = await sendZernioMessage({
+				to: contactPhone,
+				type: 'text',
+				text: mediaFallbackReply,
+				contactId,
+				conversationId:
+					lockResult.conversationId || (contact.waConversationId as string | undefined) || null,
+				origin: 'eva',
+				actorId: 'eva_v2_autonomous'
+			});
+
+			const sentAtMs = Date.now();
+			await Promise.allSettled([
+				admin.db
+					.collection('contacts')
+					.doc(contactId)
+					.collection('wa_events')
+					.doc(`outbound_eva_${sendRes.wamid || sentAtMs}`)
+					.set({
+						contactId,
+						direction: 'outbound',
+						channel: 'eva_v2',
+						messageType: 'text',
+						messageId: sendRes.wamid ?? null,
+						text: mediaFallbackReply,
+						timestampMs: sentAtMs,
+						createdAt: sentAtMs,
+						hasAttachments: false,
+						actorType: 'agent',
+						actorId: 'eva_v2_autonomous',
+						auditStatus: 'ok'
+					}),
+				incrementEvaTelemetry(admin.db, sentAtMs, { turnsTotal: 1, sentAutonomous: 1 })
+			]);
+
+			return json({
+				ok: true,
+				status: 'sent',
+				autonomyMode,
+				wamid: sendRes.wamid ?? null,
+				reply: mediaFallbackReply,
+				reason: 'non_text_non_audio_turn'
+			});
+		}
+
+		// 7. Resolver propiedad de contexto inicial (por texto / contacto / anuncio Meta)
+		const initialGroundedProperty = await resolveGroundedProperty(
+			admin.db,
+			undefined,
+			combinedText,
+			contact
+		);
+
+		// 8. Paso A (Gemini Multimodal JSON): intención, audioTranscript, criterios México
+		const { analysis, modelUsed: analyzerModel } = await analyzeLeadTurnWithGemini({
+			historyText,
+			currentText: combinedText,
+			audioClips,
+			existingContact: contact,
+			groundedPublicId: initialGroundedProperty?.public_id
+				? String(initialGroundedProperty.public_id)
+				: undefined
+		});
+
+		const audioTranscript = analysis?.audioTranscript || null;
+		const effectiveText = [combinedText, audioTranscript].filter(Boolean).join('\n').trim();
+
+		// Persistir transcripción auditable en `wa_events` si vino nota de voz
+		if (audioTranscript && currentAudioEventIds.length > 0) {
+			await Promise.allSettled(
+				currentAudioEventIds.map((evId) =>
+					admin.db
+						.collection('contacts')
+						.doc(contactId)
+						.collection('wa_events')
+						.doc(evId)
+						.set(
+							{
+								transcript: audioTranscript,
+								transcribedBy: analyzerModel,
+								updatedAt: Date.now()
+							},
+							{ merge: true }
+						)
+				)
+			);
+		}
+
+		// 9. Guardia Stop / Pause (determinística + semántica) -> silencio total + Pushover P0
+		const deterministicStop = evaluateStopOrPauseIntent(effectiveText);
+		const stopIntent: 'none' | 'pause' | 'stop' =
+			deterministicStop.intent === 'stop' || analysis?.intent === 'stop'
+				? 'stop'
+				: deterministicStop.intent === 'pause' || analysis?.intent === 'pause'
+					? 'pause'
+					: 'none';
+
+		if (stopIntent === 'stop' || stopIntent === 'pause') {
+			const stopReason =
+				deterministicStop.intent !== 'none'
+					? deterministicStop.reason
+					: `Intención detectada por Eva v2: ${stopIntent}`;
 			const pushoverPayload: PushoverNotificationPayload = {
-				title: `ATAIR · Lead pidió ${stopCheck.intent === 'stop' ? 'baja (IN)' : 'pausa (PAU)'}`,
+				title: `ATAIR · Lead pidió ${stopIntent === 'stop' ? 'baja (IN)' : 'pausa (PAU)'}`,
 				message: buildStructuredHandoffSummary({
 					contactName,
 					phone: contactPhone,
-					reason: stopCheck.reason,
-					combinedText,
+					reason: stopReason,
+					combinedText: effectiveText,
 					contactId
 				}),
 				priority: 0,
@@ -296,9 +499,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 			await Promise.allSettled([
 				admin.db.collection('contacts').doc(contactId).set(
-					{
-						evaPausedUntilMs: nowMs + EVA_HANDOFF_PAUSE_MS
-					},
+					{ evaPausedUntilMs: nowMs + EVA_HANDOFF_PAUSE_MS },
 					{ merge: true }
 				),
 				admin.db
@@ -309,13 +510,25 @@ export const POST: RequestHandler = async ({ request }) => {
 					.set({
 						date: nowMs,
 						createdAt: nowMs,
+						timestamp: nowMs,
+						to: contactId,
 						action: 'eva_stop_silence',
-						comment: `Eva guardó silencio automático (${stopCheck.intent}): ${stopCheck.reason}`,
+						comment: `Eva v2 guardó silencio automático (${stopIntent}): ${stopReason}`,
 						actorType: 'agent',
-						actorId: 'eva_stop_guard',
+						actorId: 'eva_v2_stop_guard',
 						auditStatus: 'ok',
-						evidence: JSON.stringify({ intent: stopCheck.intent, combinedText })
+						evidence: JSON.stringify({
+							intent: stopIntent,
+							combinedText,
+							audioTranscript,
+							analyzerModel
+						})
 					}),
+				incrementEvaTelemetry(admin.db, nowMs, {
+					turnsTotal: 1,
+					stopOrPause: 1,
+					audioProcessed: audioClips.length > 0 ? 1 : 0
+				}),
 				sendPushoverAlert(pushoverPayload)
 			]);
 
@@ -323,73 +536,193 @@ export const POST: RequestHandler = async ({ request }) => {
 				ok: true,
 				status: 'stopped_by_lead',
 				autonomyMode,
-				stopIntent: stopCheck.intent,
+				stopIntent,
+				audioTranscript,
 				pushover: { shouldNotify: true, ...pushoverPayload }
 			});
 		}
 
-		// 5. Grounding real L1 + detección de 4 triggers de handoff / tope de 6 turnos
-		const groundedProperty = await resolveGroundedProperty(admin.db, combinedText, contact);
+		// 10. Fusión de perfil México y promoción monotónica de etapa (sin tocar `notes`/`comContact`)
+		const profileMerge = mergeExtractedProfileIntoContact(
+			contact,
+			analysis?.extractedProfile,
+			analysis?.intent,
+			nowMs
+		);
+
+		// Re-resolver propiedad si el extractor detectó una clave MH-/EB- (ej. dentro de nota de voz)
+		const groundedProperty =
+			analysis?.mentionedPublicId &&
+			analysis.mentionedPublicId !== String(initialGroundedProperty?.public_id || '').toUpperCase()
+				? await resolveGroundedProperty(admin.db, analysis.mentionedPublicId, effectiveText, contact)
+				: initialGroundedProperty ||
+					(audioTranscript
+						? await resolveGroundedProperty(admin.db, undefined, effectiveText, contact)
+						: null);
+
 		const grounding = buildPropertyGroundingContext({
 			property: groundedProperty,
-			contact,
+			contact: profileMerge.mergedContact,
 			contactId
 		});
 
+		// 11. Paso B: Búsqueda viva determinista en inventario Firestore (SOLO MH → EB → S1)
+		const hasSearchCriteria = Boolean(
+			profileMerge.mergedContact.budget ||
+				(Array.isArray(profileMerge.mergedContact.locaProperty) &&
+					profileMerge.mergedContact.locaProperty.length > 0) ||
+				profileMerge.mergedContact.evaProfile?.coloniaQuery ||
+				profileMerge.mergedContact.selecTP
+		);
+		const shouldSearchInventory = Boolean(
+			analysis?.needsInventorySearch ||
+				(groundedProperty && !grounding.available) ||
+				Boolean(grounding.paymentIncompatibleReason) ||
+				(!groundedProperty && hasSearchCriteria)
+		);
+
+		let searchResult: EvaInventorySearchResult = {
+			recommended: [],
+			recommendedPublicIds: [],
+			hiddenSynergyIds: [],
+			strategy: 'none'
+		};
+
+		if (shouldSearchInventory) {
+			const catalog = await loadEvaCatalogCached(admin.db, nowMs);
+			const excludePublicIds = grounding.publicId ? [grounding.publicId] : [];
+			const candidateResult = rankAndSelectEvaInventory({
+				contact: profileMerge.mergedContact,
+				catalog,
+				excludePublicIds,
+				coloniaQuery:
+					analysis?.extractedProfile?.coloniaQuery ||
+					profileMerge.mergedContact.evaProfile?.coloniaQuery ||
+					null,
+				maxResults: 2
+			});
+
+			// Revalidar en vivo en Firestore que las elegidas sigan disponibles antes de ofrecerlas
+			const verified = await verifyPropertiesStillAvailable(admin.db, candidateResult.recommended);
+			searchResult = {
+				...candidateResult,
+				recommended: verified,
+				recommendedPublicIds: verified
+					.map((p) => String(p.public_id || p.id || '').trim().toUpperCase())
+					.filter(Boolean)
+			};
+		}
+
+		// 12. Handoff + horario de silencio Pushover Priority 2 (`America/Chihuahua`)
 		const currentTurns = Number(contact.evaTurnCount || 0);
-		const handoff = detectHumanHandoffTrigger(combinedText, currentTurns);
-
-		const systemPrompt = buildEvaSystemPrompt({
-			contactName,
-			grounding,
-			handoff
-		});
-		const fallbackReply = buildFallbackEvaReply({
-			contactName,
-			grounding,
-			handoff
+		const handoff = resolveHandoffFromAnalysis({
+			analysis,
+			combinedText: effectiveText,
+			currentTurnCount: currentTurns,
+			nowMs
 		});
 
-		const { reply, modelUsed } = await generateEvaReplyWithGemini({
+		// 13. Paso C: Redacción corta con neuroventas + guardia anti-alucinación de URLs
+		const searchUrl = buildSearchFormUrl(contactId);
+		const allowedUrls = Array.from(
+			new Set(
+				[
+					grounding.ctaUrl,
+					searchUrl,
+					...searchResult.recommended
+						.map((p) =>
+							p.public_id ? getProposalUrl(String(p.public_id), { id: contactId }) : ''
+						)
+						.filter(Boolean)
+				].filter(Boolean)
+			)
+		);
+
+		const systemPrompt = buildEvaV2ReplyPrompt({
+			contactName,
+			contactId,
+			historyText,
+			currentText: effectiveText,
+			grounding,
+			recommendedProperties: searchResult.recommended,
+			hiddenSynergyCount: searchResult.hiddenSynergyIds.length,
+			handoff,
+			missingNextQuestionKey: profileMerge.missingNextQuestionKey,
+			mergedContact: profileMerge.mergedContact
+		});
+
+		const fallbackReply = buildEvaV2FallbackReply({
+			contactName,
+			contactId,
+			grounding,
+			recommendedProperties: searchResult.recommended,
+			handoff
+		});
+
+		const {
+			reply,
+			modelUsed: replyModel,
+			safetyReason
+		} = await composeEvaV2ReplyWithGemini({
 			systemPrompt,
-			userMessage: combinedText || 'Hola, quiero información.',
+			userMessage: effectiveText || 'Hola, quiero información.',
+			allowedUrls,
 			fallbackReply
+		});
+
+		const summaryText = buildEvaV2HandoffSummary({
+			contactName,
+			phone: contactPhone,
+			contactId,
+			reason: handoff.triggered
+				? handoff.label || handoff.reason || 'Handoff'
+				: autonomyMode === 'autonomous'
+					? 'Eva v2 respondió automáticamente'
+					: 'Borrador de Eva v2 listo',
+			combinedText: effectiveText,
+			audioTranscript,
+			previousBadge: profileMerge.previousBadge,
+			promotedToBadge: profileMerge.promotedToBadge,
+			mergedContact: profileMerge.mergedContact,
+			publicId: grounding.publicId,
+			recommendedPublicIds: searchResult.recommendedPublicIds,
+			hiddenSynergyIds: searchResult.hiddenSynergyIds,
+			quietHoursDowngraded: handoff.quietHoursDowngraded
 		});
 
 		const pushoverPayload: PushoverNotificationPayload = handoff.triggered
 			? {
 					title:
 						handoff.reason === 'cita'
-							? `🚨 CITA SOLICITADA · ${contactName}`
+							? `${handoff.isQuietHours ? '🌙' : '🚨'} CITA SOLICITADA · ${contactName}`
 							: `ATAIR · Atención requerida (${handoff.reason})`,
-					message: buildStructuredHandoffSummary({
-						contactName,
-						phone: contactPhone,
-						reason: handoff.label || handoff.reason || 'Handoff',
-						combinedText,
-						publicId: grounding.publicId,
-						contactId
-					}),
+					message: summaryText,
 					priority: handoff.pushoverPriority,
 					url: contactUrl,
 					urlTitle: 'Abrir contacto en ATAIR'
 				}
 			: {
 					title: `ATAIR · Lead activo (${autonomyMode}): ${contactName}`,
-					message: `${buildStructuredHandoffSummary({
-						contactName,
-						phone: contactPhone,
-						reason: autonomyMode === 'autonomous' ? 'Eva respondió automáticamente' : 'Borrador de Eva listo',
-						combinedText,
-						publicId: grounding.publicId,
-						contactId
-					})}\nEva: ${reply.slice(0, 180)}`,
+					message: `${summaryText}\nEva: ${reply.slice(0, 180)}`,
 					priority: 0,
 					url: contactUrl,
 					urlTitle: 'Abrir contacto en ATAIR'
 				};
 
-		// 6. Modo manual o assisted -> NO envía WhatsApp; guarda borrador auditable y avisa por Pushover
+		const telemetryCounters: Record<string, number> = {
+			turnsTotal: 1,
+			...(audioClips.length > 0 ? { audioProcessed: 1 } : {}),
+			...(shouldSearchInventory ? { inventorySearches: 1 } : {}),
+			...(searchResult.recommendedPublicIds.length > 0 ? { propertiesRecommended: searchResult.recommendedPublicIds.length } : {}),
+			...(searchResult.hiddenSynergyIds.length > 0 ? { hiddenSynergyHits: 1 } : {}),
+			...(profileMerge.promotedToBadge ? { stagePromotions: 1 } : {}),
+			...(handoff.triggered ? { handoffsTotal: 1 } : {}),
+			...(handoff.reason === 'cita' ? { appointmentsRequested: 1 } : {}),
+			...(handoff.quietHoursDowngraded ? { quietHoursDowngraded: 1 } : {}),
+			...(safetyReason ? { safetyFallbacks: 1 } : {})
+		};
+
+		// 14. Modo manual / assisted -> NO envía WhatsApp ni muta perfil/etapa; guarda borrador auditable
 		if (autonomyMode !== 'autonomous') {
 			await Promise.allSettled([
 				admin.db
@@ -400,16 +733,28 @@ export const POST: RequestHandler = async ({ request }) => {
 					.set({
 						date: nowMs,
 						createdAt: nowMs,
+						timestamp: nowMs,
+						to: contactId,
 						action: 'eva_draft_reply',
-						comment: `[Borrador Eva · ${autonomyMode}] ${reply}`,
+						comment: `[Borrador Eva v2 · ${autonomyMode}] ${reply}`,
 						actorType: 'agent',
-						actorId: 'eva_draft',
+						actorId: 'eva_v2_draft',
 						auditStatus: handoff.triggered ? 'needs_review' : 'ok',
 						evidence: JSON.stringify({
 							autonomyMode,
-							modelUsed,
+							analyzerModel,
+							replyModel,
+							safetyReason: safetyReason ?? null,
+							intent: analysis?.intent ?? null,
+							audioTranscript,
 							handoff,
-							publicId: grounding.publicId ?? null
+							publicId: grounding.publicId ?? null,
+							recommendedPublicIds: searchResult.recommendedPublicIds,
+							hiddenSynergyIds: searchResult.hiddenSynergyIds,
+							inventoryStrategy: searchResult.strategy,
+							proposedContactPatch: profileMerge.contactPatch,
+							changedFields: profileMerge.changedFields,
+							promotedToStage: profileMerge.promotedToStage ?? null
 						})
 					}),
 				...(handoff.triggered
@@ -420,6 +765,7 @@ export const POST: RequestHandler = async ({ request }) => {
 								.set({ evaPausedUntilMs: nowMs + EVA_HANDOFF_PAUSE_MS }, { merge: true })
 						]
 					: []),
+				incrementEvaTelemetry(admin.db, nowMs, { ...telemetryCounters, draftsSaved: 1 }),
 				sendPushoverAlert(pushoverPayload)
 			]);
 
@@ -427,14 +773,20 @@ export const POST: RequestHandler = async ({ request }) => {
 				ok: true,
 				status: 'draft_saved',
 				autonomyMode,
-				modelUsed,
+				analyzerModel,
+				replyModel,
 				reply,
+				audioTranscript,
+				recommendedPublicIds: searchResult.recommendedPublicIds,
+				hiddenSynergyIds: searchResult.hiddenSynergyIds,
+				proposedContactPatch: profileMerge.contactPatch,
+				promotedToStage: profileMerge.promotedToStage ?? null,
 				handoff,
 				pushover: { shouldNotify: true, ...pushoverPayload }
 			});
 		}
 
-		// 7. Pre-flight check justo antes de enviar por Zernio (por si contestó humano durante latencia LLM)
+		// 15. Pre-flight check justo antes de enviar por Zernio
 		const freshContactSnap = await admin.db.collection('contacts').doc(contactId).get();
 		const freshContact = (freshContactSnap.data() || contact) as Partial<Contact>;
 		const preFlight = evaluatePreFlightBeforeSend({
@@ -450,22 +802,30 @@ export const POST: RequestHandler = async ({ request }) => {
 			});
 		}
 
-		// 8. Envío autónomo vía Zernio (pre-escribe evaSendingAtMs + guarda wa_outbound_ledger)
+		// 16. Envío autónomo vía Zernio (pre-escribe evaSendingAtMs + wa_outbound_ledger)
 		const sendRes = await sendZernioMessage({
 			to: contactPhone,
 			type: 'text',
 			text: reply,
 			contactId,
-			conversationId: lockResult.conversationId || (freshContact.waConversationId as string | undefined) || null,
+			conversationId:
+				lockResult.conversationId || (freshContact.waConversationId as string | undefined) || null,
 			origin: 'eva',
-			actorId: 'eva_autonomous'
+			actorId: 'eva_v2_autonomous'
 		});
 
+		const sentAtMs = Date.now();
 		const contactUpdates: Record<string, unknown> = {
-			evaTurnCount: currentTurns + 1
+			...profileMerge.contactPatch,
+			evaTurnCount: currentTurns + 1,
+			plazaId: contact.plazaId || 'chihuahua',
+			associatedId: contact.associatedId ?? null
 		};
 		if (handoff.triggered) {
-			contactUpdates.evaPausedUntilMs = Date.now() + EVA_HANDOFF_PAUSE_MS;
+			contactUpdates.evaPausedUntilMs = sentAtMs + EVA_HANDOFF_PAUSE_MS;
+		}
+		if (searchResult.recommendedPublicIds.length > 0) {
+			contactUpdates.sendedProperties = FieldValue.arrayUnion(...searchResult.recommendedPublicIds);
 		}
 
 		await Promise.allSettled([
@@ -473,27 +833,62 @@ export const POST: RequestHandler = async ({ request }) => {
 			admin.db
 				.collection('contacts')
 				.doc(contactId)
-				.collection('binnacles')
-				.doc(`eva_sent_${sendRes.wamid || nowMs}`)
+				.collection('wa_events')
+				.doc(`outbound_eva_${sendRes.wamid || sentAtMs}`)
 				.set({
-					date: Date.now(),
-					createdAt: Date.now(),
+					contactId,
+					direction: 'outbound',
+					channel: 'eva_v2',
+					messageType: 'text',
+					messageId: sendRes.wamid ?? null,
+					text: reply,
+					timestampMs: sentAtMs,
+					createdAt: sentAtMs,
+					hasAttachments: false,
+					actorType: 'agent',
+					actorId: 'eva_v2_autonomous',
+					auditStatus: handoff.triggered ? 'needs_review' : 'ok'
+				}),
+			admin.db
+				.collection('contacts')
+				.doc(contactId)
+				.collection('binnacles')
+				.doc(`eva_sent_${sendRes.wamid || sentAtMs}`)
+				.set({
+					date: sentAtMs,
+					createdAt: sentAtMs,
+					timestamp: sentAtMs,
+					to: contactId,
 					action: handoff.triggered ? 'eva_handoff_sent' : 'eva_reply_sent',
 					comment: reply,
 					direction: 'outbound',
 					channel: 'zernio_api',
 					messageId: sendRes.wamid ?? null,
 					actorType: 'agent',
-					actorId: 'eva_autonomous',
+					actorId: 'eva_v2_autonomous',
 					auditStatus: handoff.triggered ? 'needs_review' : 'ok',
 					evidence: JSON.stringify({
-						modelUsed,
+						analyzerModel,
+						replyModel,
+						safetyReason: safetyReason ?? null,
+						intent: analysis?.intent ?? null,
+						audioTranscript,
 						handoff,
 						publicId: grounding.publicId ?? null,
+						recommendedPublicIds: searchResult.recommendedPublicIds,
+						hiddenSynergyIds: searchResult.hiddenSynergyIds,
+						inventoryStrategy: searchResult.strategy,
+						updatedFields: profileMerge.changedFields,
+						promotedToStage: profileMerge.promotedToStage ?? null,
 						wamid: sendRes.wamid ?? null,
 						paymentWarning: grounding.paymentWarning ?? null
 					})
 				}),
+			incrementEvaTelemetry(admin.db, sentAtMs, {
+				...telemetryCounters,
+				sentAutonomous: 1,
+				...(profileMerge.changedFields.length > 0 ? { profileUpdates: 1 } : {})
+			}),
 			sendPushoverAlert(pushoverPayload)
 		]);
 
@@ -501,9 +896,15 @@ export const POST: RequestHandler = async ({ request }) => {
 			ok: true,
 			status: handoff.triggered ? 'sent_with_handoff' : 'sent',
 			autonomyMode,
-			modelUsed,
+			analyzerModel,
+			replyModel,
 			wamid: sendRes.wamid ?? null,
 			reply,
+			audioTranscript,
+			recommendedPublicIds: searchResult.recommendedPublicIds,
+			hiddenSynergyIds: searchResult.hiddenSynergyIds,
+			updatedFields: profileMerge.changedFields,
+			promotedToStage: profileMerge.promotedToStage ?? null,
 			handoff,
 			pushover: { shouldNotify: true, ...pushoverPayload }
 		});
