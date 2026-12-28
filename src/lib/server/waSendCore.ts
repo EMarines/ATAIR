@@ -195,6 +195,9 @@ export function evaluatePropertySendGuards(
 export function extractZernioMessageId(data: Record<string, any> | null | undefined): string | undefined {
 	if (!data || typeof data !== 'object') return undefined;
 	const candidate =
+		data.platformMessageId ||
+		data.message?.platformMessageId ||
+		data.data?.platformMessageId ||
 		data.wamid ||
 		data.messageId ||
 		data.externalMessageId ||

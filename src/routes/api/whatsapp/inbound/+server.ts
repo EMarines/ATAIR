@@ -63,8 +63,10 @@ export const POST: RequestHandler = async ({ request }) => {
     return json({ ok: false, error: 'Invalid JSON payload' }, { status: 400 });
   }
 
+  const eventLabel = String(payload.event || (Array.isArray(payload.entry) ? 'meta' : 'legacy'));
   const events = parseInboundWebhookPayload(payload);
   if (events.length === 0) {
+    console.info(`[WA Inbound] event=${eventLabel} msgs=0 processed=0 ignored=0 skippedNoPhone=0 skippedNoContact=0`);
     return json({ ok: true, processed: 0, ignored: 0 });
   }
 
@@ -72,6 +74,7 @@ export const POST: RequestHandler = async ({ request }) => {
   const ignoredCount = events.length - messageEvents.length;
 
   if (messageEvents.length === 0) {
+    console.info(`[WA Inbound] event=${eventLabel} msgs=0 processed=0 ignored=${ignoredCount} skippedNoPhone=0 skippedNoContact=0`);
     return json({ ok: true, processed: 0, ignored: ignoredCount });
   }
 
@@ -83,9 +86,14 @@ export const POST: RequestHandler = async ({ request }) => {
   const n8nUrl = env.N8N_EVA_WEBHOOK_URL?.trim();
   const autoCreateAllUnknown = env.WA_AUTO_CREATE_ALL_UNKNOWN === 'true';
   let processed = 0;
+  let skippedNoPhone = 0;
+  let skippedNoContact = 0;
 
   for (const event of messageEvents) {
-    if (!event.phone) continue;
+    if (!event.phone) {
+      skippedNoPhone += 1;
+      continue;
+    }
 
     const phoneLast10 = normalizePhoneLast10(event.phone);
     const variants = buildPhoneVariants(event.phone);
@@ -127,6 +135,7 @@ export const POST: RequestHandler = async ({ request }) => {
       });
 
       if (!decision.create) {
+        skippedNoContact += 1;
         continue;
       }
 
@@ -332,6 +341,7 @@ export const POST: RequestHandler = async ({ request }) => {
         });
 
         if (!res.ok) {
+          console.warn(`[WA Inbound] n8n forward failed status=${res.status}`);
           return json(
             { ok: false, error: 'n8n_forward_failed', status: res.status },
             { status: 502 }
@@ -339,7 +349,8 @@ export const POST: RequestHandler = async ({ request }) => {
         }
 
         await markEventForwardedAdmin(admin.db, contactId, eventId);
-      } catch {
+      } catch (err) {
+        console.warn(`[WA Inbound] n8n forward error: ${err instanceof Error ? err.name : 'unknown'}`);
         return json({ ok: false, error: 'n8n_forward_timeout' }, { status: 502 });
       }
     }
@@ -347,5 +358,8 @@ export const POST: RequestHandler = async ({ request }) => {
     processed += 1;
   }
 
+  console.info(
+    `[WA Inbound] event=${eventLabel} msgs=${messageEvents.length} processed=${processed} ignored=${ignoredCount} skippedNoPhone=${skippedNoPhone} skippedNoContact=${skippedNoContact}`
+  );
   return json({ ok: true, processed, ignored: ignoredCount });
 };

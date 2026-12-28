@@ -233,11 +233,68 @@ export function parseInboundWebhookPayload(
       ? data.metadata
       : payload.metadata) || {}) as Record<string, unknown>;
 
-    const isSentEcho = eventName === 'message.sent';
+    const sender = (
+      msg.sender && typeof msg.sender === 'object'
+        ? msg.sender
+        : data.sender && typeof data.sender === 'object'
+          ? data.sender
+          : payload.sender && typeof payload.sender === 'object'
+            ? payload.sender
+            : {}
+    ) as Record<string, unknown>;
+    const recipient = (
+      msg.recipient && typeof msg.recipient === 'object' ? msg.recipient : {}
+    ) as Record<string, unknown>;
+    const msgMeta = (
+      msg.metadata && typeof msg.metadata === 'object' ? msg.metadata : {}
+    ) as Record<string, unknown>;
+
+    const msgDir = String(msg.direction || '').trim().toLowerCase();
+    const isSentEcho = eventName === 'message.sent' || msgDir === 'outbound' || msgDir === 'outgoing';
+
+    if (isSentEcho) {
+      const sentVia = String(msg.sentVia || '').trim().toLowerCase();
+      if (
+        sentVia &&
+        ['api', 'workflow', 'broadcast', 'sequence', 'comment_automation', 'bulk-api'].includes(
+          sentVia
+        )
+      ) {
+        return [
+          {
+            kind: 'ignored',
+            reason: `zernio_non_human_outbound_${sentVia}`,
+            source: 'zernio',
+            direction: 'outbound',
+            isEcho: false,
+            phone: '',
+            text: '',
+            timestampMs: nowMs,
+            mediaItems: []
+          }
+        ];
+      }
+    }
+
     const direction: 'inbound' | 'outbound' = isSentEcho ? 'outbound' : 'inbound';
     const phone = isSentEcho
-      ? String(msg.to || conv.participantPhone || msg.recipient || '').trim()
-      : String(msg.from || conv.participantPhone || '').trim();
+      ? String(
+          recipient.phoneNumber ||
+            recipient.id ||
+            msg.to ||
+            conv.participantPhone ||
+            conv.participantId ||
+            (typeof msg.recipient === 'string' ? msg.recipient : '') ||
+            ''
+        ).trim()
+      : String(
+          sender.phoneNumber ||
+            sender.id ||
+            msg.from ||
+            conv.participantPhone ||
+            conv.participantId ||
+            ''
+        ).trim();
 
     const textObj = msg.text as Record<string, unknown> | string | undefined;
     const text =
@@ -248,10 +305,19 @@ export function parseInboundWebhookPayload(
           : String(msg.caption || msg.body || '').trim();
 
     const referral = extractReferralFromAny(
-      (metadata.referral || msg.referral) as Record<string, unknown> | undefined,
-      metadata.ad as Record<string, unknown> | undefined,
-      metadata.ctwa_clid
+      (msgMeta.referral || metadata.referral || msg.referral || payload.referral) as
+        | Record<string, unknown>
+        | undefined,
+      (msgMeta.ad || metadata.ad) as Record<string, unknown> | undefined,
+      msgMeta.ctwa_clid ?? metadata.ctwa_clid
     );
+
+    const profileName = String(sender.name || conv.participantName || '').trim() || undefined;
+    const messageId =
+      String(msg.platformMessageId || msg.id || payload.messageId || payload.id || '').trim() ||
+      undefined;
+    const conversationId =
+      String(conv.id || data.conversationId || payload.conversationId || '').trim() || undefined;
 
     return [
       {
@@ -260,14 +326,14 @@ export function parseInboundWebhookPayload(
         direction,
         isEcho: isSentEcho,
         phone,
-        profileName: conv.participantName ? String(conv.participantName) : undefined,
+        profileName,
         text,
-        messageId: msg.id ? String(msg.id) : payload.messageId ? String(payload.messageId) : undefined,
-        conversationId:
-          (data.conversationId || payload.conversationId || conv.id)
-            ? String(data.conversationId || payload.conversationId || conv.id)
-            : undefined,
-        timestampMs: normalizeTimestampMs(msg.timestamp || data.timestamp || payload.timestamp, nowMs),
+        messageId,
+        conversationId,
+        timestampMs: normalizeTimestampMs(
+          msg.sentAt || msg.timestamp || data.timestamp || payload.timestamp,
+          nowMs
+        ),
         referral,
         mediaItems: extractZernioMedia(msg)
       }

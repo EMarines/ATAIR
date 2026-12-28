@@ -63,39 +63,53 @@ export async function sendZernioMessage(
 	}
 
 	const baseUrl = (env.ZERNIO_API_BASE_URL?.trim() || DEFAULT_ZERNIO_BASE_URL).replace(/\/+$/, '');
+	const customEndpoint = env.ZERNIO_MESSAGES_ENDPOINT?.trim();
+	const isConversationReply = params.type !== 'template' && Boolean(params.conversationId) && !customEndpoint;
 	const endpoint =
-		env.ZERNIO_MESSAGES_ENDPOINT?.trim() ||
+		customEndpoint ||
 		(params.conversationId
 			? `${baseUrl}/inbox/conversations/${encodeURIComponent(params.conversationId)}/messages`
 			: `${baseUrl}/inbox/messages`);
 
-	const payload: Record<string, any> = {
-		accountId,
-		platform: 'whatsapp',
-		to,
-		...(params.conversationId ? { conversationId: params.conversationId } : {})
-	};
+	let payload: Record<string, any>;
 
 	if (params.type === 'template') {
 		if (!params.templateName?.trim()) {
 			throw new Error('Missing templateName for WhatsApp template message');
 		}
-		payload.type = 'template';
-		payload.template = {
-			name: params.templateName.trim(),
-			language: { code: params.languageCode || 'es_MX' },
-			...(Array.isArray(params.components) && params.components.length > 0
-				? { components: params.components }
-				: {})
+		payload = {
+			accountId,
+			platform: 'whatsapp',
+			to,
+			...(params.conversationId ? { conversationId: params.conversationId } : {}),
+			type: 'template',
+			template: {
+				name: params.templateName.trim(),
+				language: { code: params.languageCode || 'es_MX' },
+				...(Array.isArray(params.components) && params.components.length > 0
+					? { components: params.components }
+					: {})
+			}
 		};
 	} else {
 		const cleanText = String(params.text || '').trim();
 		if (!cleanText) {
 			throw new Error('Missing text body for WhatsApp text message');
 		}
-		payload.type = 'text';
-		payload.text = { body: cleanText };
-		payload.message = cleanText;
+		payload = isConversationReply
+			? {
+					accountId,
+					message: cleanText
+				}
+			: {
+					accountId,
+					platform: 'whatsapp',
+					to,
+					...(params.conversationId ? { conversationId: params.conversationId } : {}),
+					type: 'text',
+					text: { body: cleanText },
+					message: cleanText
+				};
 	}
 
 	const fetchFn = params.fetchImpl ?? fetch;
@@ -126,8 +140,13 @@ export async function sendZernioMessage(
 
 	const wamid = extractZernioMessageId(data);
 	const resolvedConversationId =
-		String(data?.conversationId || data?.conversation?.id || params.conversationId || '').trim() ||
-		undefined;
+		String(
+			data?.conversationId ||
+				data?.conversation?.id ||
+				data?.data?.conversationId ||
+				params.conversationId ||
+				''
+		).trim() || undefined;
 	const sentAtMs = Date.now();
 
 	// 2. Persistir wa_outbound_ledger/{wamid} y actualizar timestamps del contacto
