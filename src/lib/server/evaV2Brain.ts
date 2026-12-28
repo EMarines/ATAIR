@@ -116,9 +116,26 @@ function sanitizeExtractedProfile(raw: unknown): EvaExtractedProfile {
 	};
 }
 
+function extractGeminiText(data: Record<string, any>): string {
+	const parts = data?.candidates?.[0]?.content?.parts;
+	if (!Array.isArray(parts)) return '';
+	return parts
+		.filter((part: any) => part && part.thought !== true && typeof part.text === 'string')
+		.map((part: any) => String(part.text))
+		.join('')
+		.trim();
+}
+
 function parseTurnAnalysisJson(rawText: string): EvaTurnAnalysis | null {
 	try {
-		const parsed = JSON.parse(stripJsonCodeFences(rawText)) as Record<string, unknown>;
+		const cleaned = stripJsonCodeFences(rawText);
+		const firstBrace = cleaned.indexOf('{');
+		const lastBrace = cleaned.lastIndexOf('}');
+		const jsonCandidate =
+			firstBrace !== -1 && lastBrace > firstBrace
+				? cleaned.slice(firstBrace, lastBrace + 1)
+				: cleaned;
+		const parsed = JSON.parse(jsonCandidate) as Record<string, unknown>;
 		const rawIntent = String(parsed.intent || '').trim() as EvaIntent;
 		const intent: EvaIntent = VALID_INTENTS.has(rawIntent) ? rawIntent : 'general_inquiry';
 		const rawConf = String(parsed.appointmentConfidence || 'none').trim() as
@@ -183,9 +200,9 @@ export async function analyzeLeadTurnWithGemini(params: {
 	}
 
 	const models = hasAudio
-		? ['gemini-2.5-flash', 'gemini-2.0-flash']
-		: ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
-	const timeoutMs = hasAudio ? 14_000 : 9_000;
+		? ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite-preview']
+		: ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'];
+	const timeoutMs = hasAudio ? 14_000 : 10_000;
 
 	for (const model of models) {
 		try {
@@ -198,23 +215,31 @@ export async function analyzeLeadTurnWithGemini(params: {
 						contents: [{ role: 'user', parts }],
 						generationConfig: {
 							temperature: 0.1,
-							maxOutputTokens: 512,
+							maxOutputTokens: 768,
 							responseMimeType: 'application/json'
 						}
 					}),
 					signal: AbortSignal.timeout(timeoutMs)
 				}
 			);
-			if (!res.ok) continue;
+			if (!res.ok) {
+				const errBody = await res.text().catch(() => '');
+				console.warn(
+					`[Eva v2 Analyzer] model=${model} HTTP=${res.status} body=${errBody.slice(0, 200)}`
+				);
+				continue;
+			}
 			const data = (await res.json()) as Record<string, any>;
-			const text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+			const text = extractGeminiText(data);
 			if (!text) continue;
 			const analysis = parseTurnAnalysisJson(text);
 			if (analysis) {
 				return { analysis, modelUsed: model };
 			}
-		} catch {
-			// Reintentar con siguiente modelo o caer a respaldo determinístico
+		} catch (err) {
+			console.warn(
+				`[Eva v2 Analyzer] model=${model} error=${err instanceof Error ? err.message : 'unknown'}`
+			);
 		}
 	}
 
@@ -235,7 +260,7 @@ export async function composeEvaV2ReplyWithGemini(params: {
 		return { reply: params.fallbackReply, modelUsed: 'fallback_no_key' };
 	}
 
-	const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+	const models = ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite-preview', 'gemini-3.5-flash-lite'];
 	for (const model of models) {
 		try {
 			const res = await fetch(
@@ -248,15 +273,21 @@ export async function composeEvaV2ReplyWithGemini(params: {
 						contents: [{ role: 'user', parts: [{ text: params.userMessage }] }],
 						generationConfig: {
 							temperature: 0.35,
-							maxOutputTokens: 320
+							maxOutputTokens: 420
 						}
 					}),
-					signal: AbortSignal.timeout(9_000)
+					signal: AbortSignal.timeout(10_000)
 				}
 			);
-			if (!res.ok) continue;
+			if (!res.ok) {
+				const errBody = await res.text().catch(() => '');
+				console.warn(
+					`[Eva v2 Reply] model=${model} HTTP=${res.status} body=${errBody.slice(0, 200)}`
+				);
+				continue;
+			}
 			const data = (await res.json()) as Record<string, any>;
-			const text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+			const text = extractGeminiText(data);
 			if (!text) continue;
 
 			const safety = validateEvaReplySafety({
@@ -271,8 +302,10 @@ export async function composeEvaV2ReplyWithGemini(params: {
 				};
 			}
 			return { reply: text, modelUsed: model };
-		} catch {
-			// Intentar siguiente modelo o fallback seguro
+		} catch (err) {
+			console.warn(
+				`[Eva v2 Reply] model=${model} error=${err instanceof Error ? err.message : 'unknown'}`
+			);
 		}
 	}
 

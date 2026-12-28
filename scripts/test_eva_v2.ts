@@ -9,6 +9,7 @@ import {
 import {
 	buildEvaV2FallbackReply,
 	buildEvaV2HandoffSummary,
+	extractFallbackProfileFromText,
 	formatConversationHistoryForPrompt,
 	getIsoWeekKey,
 	mergeExtractedProfileIntoContact,
@@ -447,6 +448,83 @@ test('Summary & ISO week key format cleanly', () => {
 	assert.match(summary, /También vende propiedad \(OW\)/);
 	assert.match(summary, /S2-800/);
 	assert.match(getIsoWeekKey(Date.parse('2026-12-28T18:00:00Z')), /^\d{4}-W\d{2}$/);
+});
+
+test('Fallback extractor parses MX budget, zone, bedrooms, op, type and payment mode', () => {
+	const extracted = extractFallbackProfileFromText(
+		'Hola, busco casa en venta en zona norte de 3 recámaras, presupuesto alrededor de 3 millones, pago con crédito hipotecario preaprobado.'
+	);
+	assert.equal(extracted.operation, 'sale');
+	assert.equal(extracted.propertyType, 'Casa');
+	assert.deepEqual(extracted.zones, ['norte']);
+	assert.equal(extracted.bedrooms, 3);
+	assert.equal(extracted.budget, 3_000_000);
+	assert.equal(extracted.paymentMode, 'Crédito Hipotecario');
+	assert.equal(extracted.preApproved, true);
+
+	const halfMillion = extractFallbackProfileFromText('Busco depa en renta 18 mil en centronorte');
+	assert.equal(halfMillion.operation, 'rental');
+	assert.equal(halfMillion.propertyType, 'Departamento');
+	assert.equal(halfMillion.budget, 18_000);
+	assert.deepEqual(halfMillion.zones, ['centronorte']);
+});
+
+test('Inventory scopes to preferredZones first and strictly enforces $3M budget', () => {
+	const mixedCatalog: Property[] = [
+		{
+			id: 'expensive_centronorte',
+			public_id: 'EB-WC7746',
+			title: 'Casa Asturias',
+			price: 6_490_000,
+			property_type: 'Casa',
+			selecTO: 'sale',
+			property_status: 'available',
+			source: 'easybroker',
+			locaProperty: ['Centronorte'],
+			bedrooms: 3
+		} as any,
+		{
+			id: 'fit_norte',
+			public_id: 'MH-300',
+			title: 'Casa Norte 3M',
+			price: 3_100_000,
+			property_type: 'Casa',
+			selecTO: 'sale',
+			property_status: 'available',
+			source: 'direct',
+			isOwn: true,
+			locaProperty: ['Norte'],
+			bedrooms: 3
+		} as any,
+		{
+			id: 'fit_centrosur',
+			public_id: 'EB-300CS',
+			title: 'Casa Centrosur 3M',
+			price: 2_950_000,
+			property_type: 'Casa',
+			selecTO: 'sale',
+			property_status: 'available',
+			source: 'easybroker',
+			locaProperty: ['Centrosur'],
+			bedrooms: 3
+		} as any
+	];
+	const contact: Partial<Contact> = {
+		selecTO: 'Venta',
+		selecTP: 'Casa',
+		budget: 3_000_000,
+		locaProperty: ['Centrosur', 'Centronorte', 'Norte'],
+		numBeds: 3,
+		modePay: 'Crédito Hipotecario'
+	};
+	const res = rankAndSelectEvaInventory({
+		contact,
+		catalog: mixedCatalog,
+		preferredZones: ['norte'],
+		maxResults: 2
+	});
+	assert.deepEqual(res.recommendedPublicIds, ['MH-300']);
+	assert.equal(res.recommendedPublicIds.includes('EB-WC7746'), false);
 });
 
 console.log(`\nALL ${passed} EVA V2 TESTS PASSED`);

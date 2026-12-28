@@ -26,6 +26,7 @@ import {
 	buildEvaV2FallbackReply,
 	buildEvaV2HandoffSummary,
 	buildEvaV2ReplyPrompt,
+	extractFallbackProfileFromText,
 	formatConversationHistoryForPrompt,
 	getIsoWeekKey,
 	mergeExtractedProfileIntoContact,
@@ -543,9 +544,12 @@ export const POST: RequestHandler = async ({ request }) => {
 		}
 
 		// 10. Fusión de perfil México y promoción monotónica de etapa (sin tocar `notes`/`comContact`)
+		const effectiveExtractedProfile = analysis?.extractedProfile
+			? analysis.extractedProfile
+			: extractFallbackProfileFromText(effectiveText);
 		const profileMerge = mergeExtractedProfileIntoContact(
 			contact,
-			analysis?.extractedProfile,
+			effectiveExtractedProfile,
 			analysis?.intent,
 			nowMs
 		);
@@ -595,8 +599,9 @@ export const POST: RequestHandler = async ({ request }) => {
 				contact: profileMerge.mergedContact,
 				catalog,
 				excludePublicIds,
+				preferredZones: effectiveExtractedProfile.zones,
 				coloniaQuery:
-					analysis?.extractedProfile?.coloniaQuery ||
+					effectiveExtractedProfile.coloniaQuery ||
 					profileMerge.mergedContact.evaProfile?.coloniaQuery ||
 					null,
 				maxResults: 2

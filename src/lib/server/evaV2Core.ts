@@ -252,8 +252,122 @@ function collectPublicIds(props: Property[]): string[] {
 }
 
 /**
+ * Extractor determinístico de respaldo (defensa en profundidad si Gemini falla).
+ * Extrae operación, tipo, zonas canónicas, presupuesto MXN, recámaras y forma de pago.
+ */
+export function extractFallbackProfileFromText(text: string): EvaExtractedProfile {
+	const raw = String(text || '').trim();
+	if (!raw) return {};
+	const norm = normalizeMatchText(raw);
+	const profile: EvaExtractedProfile = {};
+
+	// Operación
+	if (/\b(?:renta|rentar|alquilar|arrendamiento|en\s+renta)\b/i.test(norm)) {
+		profile.operation = 'rental';
+	} else if (/\b(?:venta|comprar|compra|en\s+venta)\b/i.test(norm)) {
+		profile.operation = 'sale';
+	}
+
+	// Tipo de propiedad
+	if (/\b(?:depa|depto|departamento)s?\b/i.test(norm)) {
+		profile.propertyType = 'Departamento';
+	} else if (/\bterrenos?\b|\blotes?\b/i.test(norm)) {
+		profile.propertyType = 'Terreno';
+	} else if (/\blocal(?:es)?(?:\s+comercial(?:es)?)?\b/i.test(norm)) {
+		profile.propertyType = 'Local comercial';
+	} else if (/\bbodegas?\b/i.test(norm)) {
+		profile.propertyType = 'Bodega';
+	} else if (/\bcasas?\b/i.test(norm)) {
+		profile.propertyType = 'Casa';
+	}
+
+	// Zonas canónicas Chihuahua (priorizando compuestas antes que simples)
+	const zonePatterns: Array<[string, RegExp]> = [
+		['centronorte', /\bcentro\s*[-]?\s*norte\b/i],
+		['centrosur', /\bcentro\s*[-]?\s*sur\b/i],
+		['noreste', /\bnoreste\b|\bnor\s*este\b/i],
+		['noroeste', /\bnoroeste\b|\bnor\s*oeste\b/i],
+		['sureste', /\bsureste\b|\bsur\s*este\b/i],
+		['suroeste', /\bsuroeste\b|\bsur\s*oeste\b/i],
+		['norte', /\b(?:zona\s+)?norte\b/i],
+		['sur', /\b(?:zona\s+)?sur\b/i],
+		['oeste', /\b(?:zona\s+)?oeste\b|\bponiente\b/i],
+		['este', /\b(?:zona\s+)?este\b|\boriente\b/i]
+	];
+	let maskedForZones = norm;
+	const foundZones: string[] = [];
+	for (const [canonical, re] of zonePatterns) {
+		if (re.test(maskedForZones)) {
+			foundZones.push(canonical);
+			maskedForZones = maskedForZones.replace(re, ' ');
+		}
+	}
+	if (foundZones.length > 0) {
+		profile.zones = foundZones;
+	}
+
+	// Presupuesto MXN
+	const millionHalfMatch = norm.match(/\b(\d+(?:[.,]\d+)?)\s*millon(?:es)?\s+y\s+medio\b/i);
+	const millionMatch = norm.match(/\b(\d+(?:[.,]\d+)?)\s*(?:millon(?:es)?|m\b|mdp\b|mxn\s*m\b)/i);
+	const thousandMatch = norm.match(/\b(\d+(?:[.,]\d+)?)\s*mil\b/i);
+	const numericMoneyMatch = raw.match(/\$\s*(\d{1,3}(?:[,\s]\d{3})+|\d{5,9})/);
+	const plainBigNumberMatch = norm.match(/\b(\d{1,3}(?:,\d{3}){2,}|\d{6,8})\b/);
+
+	if (millionHalfMatch) {
+		const base = Number(millionHalfMatch[1].replace(',', '.'));
+		if (Number.isFinite(base)) profile.budget = Math.round((base + 0.5) * 1_000_000);
+	} else if (millionMatch) {
+		const base = Number(millionMatch[1].replace(',', '.'));
+		if (Number.isFinite(base) && base >= 0.2 && base <= 500) {
+			profile.budget = Math.round(base * 1_000_000);
+		}
+	} else if (numericMoneyMatch) {
+		const amt = Number(numericMoneyMatch[1].replace(/[,\s]/g, ''));
+		if (Number.isFinite(amt) && amt >= 2_000) profile.budget = Math.round(amt);
+	} else if (thousandMatch) {
+		const base = Number(thousandMatch[1].replace(',', '.'));
+		if (Number.isFinite(base) && base >= 2 && base <= 500_000) {
+			profile.budget = Math.round(base * 1_000);
+		}
+	} else if (plainBigNumberMatch) {
+		const amt = Number(plainBigNumberMatch[1].replace(/,/g, ''));
+		if (Number.isFinite(amt) && amt >= 200_000 && amt <= 500_000_000) {
+			profile.budget = Math.round(amt);
+		}
+	}
+
+	// Recámaras
+	const bedsMatch = norm.match(/\b(\d{1,2})\s*(?:recamaras?|rec\.?|habitaciones?|cuartos?)\b/i);
+	if (bedsMatch) {
+		const beds = Number(bedsMatch[1]);
+		if (Number.isFinite(beds) && beds >= 1 && beds <= 12) profile.bedrooms = beds;
+	}
+
+	// Forma de pago
+	if (/\bcofinavit\b/i.test(norm)) {
+		profile.paymentMode = formatPaymentModeLabel('cofinavit');
+	} else if (/\binfonavit\b/i.test(norm)) {
+		profile.paymentMode = formatPaymentModeLabel('infonavit');
+	} else if (/\bfovissste\b/i.test(norm)) {
+		profile.paymentMode = formatPaymentModeLabel('fovissste');
+	} else if (/\b(?:credito\s+hipotecario|credito\s+bancario|hipotecario|bancario|banco)\b/i.test(norm)) {
+		profile.paymentMode = formatPaymentModeLabel('credito hipotecario');
+	} else if (/\b(?:contado|recurso(?:s)?\s+propio(?:s)?|efectivo)\b/i.test(norm)) {
+		profile.paymentMode = formatPaymentModeLabel('contado');
+	}
+
+	if (/\bpre\s*[-]?\s*aprobado\b/i.test(norm)) {
+		profile.preApproved = true;
+	}
+
+	return profile;
+}
+
+/**
  * Buscador determinista en vivo para Eva v2:
  * - Solo recomienda MH → EB → S1 (prioridad <= 3).
+ * - Si el lead especificó zona(s) en el turno actual (`preferredZones`), busca primero solo
+ *   en esas zonas para evitar que zonas viejas del contacto diluyan la petición actual.
  * - Si no hay matches en MH/EB/S1 pero sí en S2/S3, devuelve hasta 3 `hiddenSynergyIds`
  *   para auditoría/Pushover interno sin mostrarlos al lead.
  */
@@ -261,6 +375,7 @@ export function rankAndSelectEvaInventory(params: {
 	contact: Partial<Contact>;
 	catalog: Property[];
 	excludePublicIds?: string[];
+	preferredZones?: string[];
 	coloniaQuery?: string | null;
 	maxResults?: number;
 }): EvaInventorySearchResult {
@@ -283,34 +398,64 @@ export function rankAndSelectEvaInventory(params: {
 		params.catalog.filter((p) => isAvailableProperty(p) && getPropertyInventoryPriority(p) >= 4)
 	);
 
-	// 1. Coincidencia completa vía motor oficial de ATAIR (prioridad MH -> EB -> S1)
-	let recommended = matchPropertiesForContact(params.contact as Contact, allowedPool, {
-		excludeAlreadySent: true,
-		prioritizeInventory: true,
-		maxResults: 10
-	});
-	let strategy: EvaInventorySearchResult['strategy'] = recommended.length > 0 ? 'exact_match' : 'none';
+	// Construir zonas prioritarias del turno actual (si existen)
+	const turnZones = Array.from(
+		new Set(
+			(params.preferredZones || [])
+				.map((z) => tagToUbicacion(z))
+				.filter((z): z is string => Boolean(z))
+				.map((z) => formatZona(z))
+		)
+	);
 
-	if (recommended.length > 0 && normColonia) {
-		recommended = [...recommended].sort((a, b) => {
-			const aCol = propertyMatchesColoniaQuery(a, normColonia) ? 1 : 0;
-			const bCol = propertyMatchesColoniaQuery(b, normColonia) ? 1 : 0;
-			if (aCol !== bCol) return bCol - aCol;
-			return getPropertyInventoryPriority(a) - getPropertyInventoryPriority(b);
-		});
-	}
-	recommended = recommended.slice(0, maxResults);
-
-	// 2. Fallback por rango de precio ±25% (sobre propiedad de referencia o presupuesto)
-	if (recommended.length === 0) {
-		recommended = findPropertiesInPriceRangeForContact(params.contact, allowedPool, {
-			tolerance: 0.25,
+	const runMatchPass = (searchContact: Partial<Contact>) => {
+		let matched = matchPropertiesForContact(searchContact as Contact, allowedPool, {
 			excludeAlreadySent: true,
-			maxResults
+			prioritizeInventory: true,
+			maxResults: 10
 		});
-		if (recommended.length > 0) {
-			strategy = 'price_range_fallback';
+		let passStrategy: EvaInventorySearchResult['strategy'] =
+			matched.length > 0 ? 'exact_match' : 'none';
+
+		if (matched.length > 0 && normColonia) {
+			matched = [...matched].sort((a, b) => {
+				const aCol = propertyMatchesColoniaQuery(a, normColonia) ? 1 : 0;
+				const bCol = propertyMatchesColoniaQuery(b, normColonia) ? 1 : 0;
+				if (aCol !== bCol) return bCol - aCol;
+				return getPropertyInventoryPriority(a) - getPropertyInventoryPriority(b);
+			});
 		}
+		matched = matched.slice(0, maxResults);
+
+		if (matched.length === 0) {
+			matched = findPropertiesInPriceRangeForContact(searchContact, allowedPool, {
+				tolerance: 0.25,
+				excludeAlreadySent: true,
+				maxResults
+			});
+			if (matched.length > 0) {
+				passStrategy = 'price_range_fallback';
+			}
+		}
+
+		return { matched, passStrategy };
+	};
+
+	// 1. Si hay zonas explícitas en este turno, buscar primero acotado a ellas
+	let recommended: Property[] = [];
+	let strategy: EvaInventorySearchResult['strategy'] = 'none';
+
+	if (turnZones.length > 0) {
+		const scopedPass = runMatchPass({ ...params.contact, locaProperty: turnZones });
+		recommended = scopedPass.matched;
+		strategy = scopedPass.passStrategy;
+	}
+
+	// 2. Si no hubo resultados acotados (o no hubo zonas explícitas en este turno), ampliar a todas las zonas del contacto
+	if (recommended.length === 0) {
+		const fullPass = runMatchPass(params.contact);
+		recommended = fullPass.matched;
+		strategy = fullPass.passStrategy;
 	}
 
 	// 3. Fallback por colonia solicitada + operación + tipo + compatibilidad de pago
