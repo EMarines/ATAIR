@@ -306,12 +306,27 @@ export function parseInboundWebhookPayload(
           ? textObj.body
           : String(msg.caption || msg.body || '').trim();
 
+    const convMeta = (
+      conv.metadata && typeof conv.metadata === 'object' ? conv.metadata : {}
+    ) as Record<string, unknown>;
+    const convFallbackReferral =
+      convMeta.ctwa_clid || convMeta.ctwa_source_id || convMeta.ctwa_headline
+        ? {
+            source_type: convMeta.ctwa_clid ? 'ad' : undefined,
+            source_id: convMeta.ctwa_source_id,
+            headline: convMeta.ctwa_headline,
+            ctwa_clid: convMeta.ctwa_clid
+          }
+        : undefined;
+
     const referral = extractReferralFromAny(
-      (msgMeta.referral || metadata.referral || msg.referral || payload.referral) as
-        | Record<string, unknown>
-        | undefined,
+      (msgMeta.referral ||
+        metadata.referral ||
+        msg.referral ||
+        payload.referral ||
+        convFallbackReferral) as Record<string, unknown> | undefined,
       (msgMeta.ad || metadata.ad) as Record<string, unknown> | undefined,
-      msgMeta.ctwa_clid ?? metadata.ctwa_clid
+      msgMeta.ctwa_clid ?? metadata.ctwa_clid ?? convMeta.ctwa_clid
     );
 
     const profileName = String(sender.name || conv.participantName || '').trim() || undefined;

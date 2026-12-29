@@ -6,6 +6,7 @@ import {
 	evaluateMetaCapiTriggers,
 	formatPhoneE164Digits
 } from '../src/lib/server/metaCapiCore';
+import { parseInboundWebhookPayload } from '../src/lib/server/waInboundCore';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -164,6 +165,51 @@ test('buildZernioConversionPayload creates exact Zernio contract', () => {
 		phoneE164: '526141015179',
 		pageId: '999888'
 	});
+});
+
+test('parseInboundWebhookPayload captures ctwa_clid from both message.metadata.referral and conversation.metadata', () => {
+	const fromMsg = parseInboundWebhookPayload({
+		event: 'message.received',
+		message: {
+			id: 'm1',
+			direction: 'incoming',
+			text: 'Hola quiero info',
+			sender: { phoneNumber: '5216141234567', name: 'Lead Ad' },
+			metadata: {
+				referral: {
+					ctwa_clid: 'CLID_MSG_1',
+					source_type: 'ad',
+					source_id: 'ad_99',
+					headline: 'Casa Barrancas'
+				}
+			}
+		},
+		conversation: { id: 'conv_1' }
+	});
+	assert.equal(fromMsg[0].referral?.ctwaClid, 'CLID_MSG_1');
+	assert.equal(fromMsg[0].referral?.sourceId, 'ad_99');
+	assert.equal(fromMsg[0].referral?.headline, 'Casa Barrancas');
+
+	const fromConv = parseInboundWebhookPayload({
+		event: 'message.received',
+		message: {
+			id: 'm2',
+			direction: 'incoming',
+			text: 'Sigo interesado',
+			sender: { phoneNumber: '5216141234567', name: 'Lead Ad' }
+		},
+		conversation: {
+			id: 'conv_1',
+			metadata: {
+				ctwa_clid: 'CLID_CONV_2',
+				ctwa_source_id: 'ad_100',
+				ctwa_headline: 'Casa San Felipe'
+			}
+		}
+	});
+	assert.equal(fromConv[0].referral?.ctwaClid, 'CLID_CONV_2');
+	assert.equal(fromConv[0].referral?.sourceId, 'ad_100');
+	assert.equal(fromConv[0].referral?.headline, 'Casa San Felipe');
 });
 
 console.log(`\nALL ${passed} META CAPI TESTS PASSED`);
