@@ -15,7 +15,7 @@ export type CiaTemplateName =
 	| 'actualizar_busqueda_matchhome';
 
 export interface CiaTemplateComponent {
-	type: 'BODY' | 'body';
+	type: 'body';
 	text: string;
 	example: {
 		body_text: string[][];
@@ -38,7 +38,7 @@ export const CIA_WHATSAPP_TEMPLATES: CiaTemplateSpec[] = [
 		description: 'Envío de propiedad compatible en E1/E2/E4 fuera de ventana 24h.',
 		components: [
 			{
-				type: 'BODY',
+				type: 'body',
 				text: 'Hola {{1}}, te comparto una propiedad en {{2}} con precio de {{3}} que coincide con lo que buscas. Puedes ver fotos y detalles aquí: {{4}}. ¿Te gustaría que coordinemos una visita o te envío otra opción?',
 				example: {
 					body_text: [
@@ -60,7 +60,7 @@ export const CIA_WHATSAPP_TEMPLATES: CiaTemplateSpec[] = [
 		description: 'Seguimiento, recalibración E4 o WhatsApp tras llamada sin respuesta.',
 		components: [
 			{
-				type: 'BODY',
+				type: 'body',
 				text: 'Hola {{1}}, te saludamos de Match Home para dar seguimiento a tu búsqueda de {{2}} en Chihuahua y saber cómo prefieres que te apoyemos. ¿Sigues buscando o prefieres que lo retomemos más adelante?',
 				example: {
 					body_text: [['Carlos', 'una casa']]
@@ -75,7 +75,7 @@ export const CIA_WHATSAPP_TEMPLATES: CiaTemplateSpec[] = [
 		description: 'Paso 1 E3 frío o chequeo trimestral PAU (sin enlaces).',
 		components: [
 			{
-				type: 'BODY',
+				type: 'body',
 				text: 'Hola {{1}}, hace tiempo nos contactaste buscando propiedad en {{2}}. Solo paso a confirmar con respeto si sigues buscando inmueble o ya resolviste tu compra. Si gustas, responde este mensaje y te ayudamos sin compromiso.',
 				example: {
 					body_text: [['Carlos', 'Zona Reliz']]
@@ -90,7 +90,7 @@ export const CIA_WHATSAPP_TEMPLATES: CiaTemplateSpec[] = [
 		description: 'Paso 2 E3 con enlace al formulario rápido /buscar.',
 		components: [
 			{
-				type: 'BODY',
+				type: 'body',
 				text: 'Hola {{1}}, te comparto este enlace rápido para que en 30 segundos nos indiques exactamente qué propiedad buscas y enviarte solo opciones a tu medida: {{2}}. Quedo atento a lo que necesites.',
 				example: {
 					body_text: [['Carlos', 'https://matchhome.vercel.app/buscar?c=demo123']]

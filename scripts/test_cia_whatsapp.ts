@@ -23,6 +23,7 @@ test('1. Las 4 plantillas cumplen reglas Meta (sin {{N}} al inicio/fin y ejemplo
 		assert.equal(tpl.category, 'MARKETING');
 		assert.equal(tpl.language, 'es_MX');
 		const body = tpl.components[0];
+		assert.equal(body.type, 'body', `${tpl.name} type debe ser 'body' en minúsculas`);
 		assert.ok(body && body.text.length > 20, `${tpl.name} text válido`);
 		assert.ok(!/^\s*\{\{\d+\}\}/.test(body.text), `${tpl.name} no inicia con variable`);
 		assert.ok(!/\{\{\d+\}\}\s*[.!?]?\s*$/.test(body.text), `${tpl.name} no termina con variable`);
