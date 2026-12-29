@@ -782,6 +782,7 @@ export interface CopilotoCandidate {
 	createdAtMs: number | null;
 	lastContactMs: number | null;
 	lastResponseMs: number | null;
+	waWindowExpiresAtMs?: number | null;
 	isColdOver2y: boolean;
 	propCont: string;
 	selecTP: string;
@@ -1035,6 +1036,7 @@ function buildCandidateRecord(
 		createdAtMs: getContactCreatedAtMs((contact as any).createdAt),
 		lastContactMs: getContactCreatedAtMs((contact as any).lastContact),
 		lastResponseMs: getContactCreatedAtMs((contact as any).lastResponse),
+		waWindowExpiresAtMs: Number((contact as any).waWindowExpiresAtMs || 0) || null,
 		isColdOver2y,
 		propCont: String(contact.propCont || '').trim(),
 		selecTP: String(contact.selecTP || '').trim(),

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { firebase } from '$lib/stores/firebaseStores';
+  import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
   import type { Todo } from '$lib/types';
   import schedule from '$lib/images/schedule.png';
   import { systStatus, todoStore } from '$lib/stores/dataStore'
@@ -245,6 +246,26 @@
   let copilotoProgressText: string = '';
   let copilotoBannerMsg: string = '';
   let copilotoE3Quota: number = 15;
+  let ciaDailyCap: { sentCount: number; dailyLimit: number; remaining: number; ciaAutonomyMode: string } | null = null;
+
+  async function loadCiaDailyCap() {
+      try {
+          const headers = await getFirebaseAuthHeaders();
+          if (!headers.Authorization) return;
+          const res = await fetch('/api/copiloto/send-whatsapp', { headers });
+          const data = await res.json().catch(() => null);
+          if (res.ok && data?.ok) {
+              ciaDailyCap = {
+                  sentCount: Number(data.sentCount || 0),
+                  dailyLimit: Number(data.dailyLimit || 15),
+                  remaining: Number(data.remaining ?? 15),
+                  ciaAutonomyMode: String(data.ciaAutonomyMode || 'assisted')
+              };
+          }
+      } catch {
+          // No bloquear la agenda si falla el cupo
+      }
+  }
 
   $: myDayPendingCount = todos.filter(t => !isIgnoredEvent(t.task) && !t.isCompleted && isTodayOrOverdue(Number(t.endTask))).length;
   $: copilotoCount = todos.filter(t => !isIgnoredEvent(t.task) && !t.isCompleted && (t.source === 'atair_copiloto' || t.type === 'ATAIR Copiloto')).length;
@@ -503,6 +524,7 @@
   // Cargar todos al montar el componente y disparar sincronización en background
   onMount(async () => {
       await loadTodos();
+      loadCiaDailyCap();
       syncFromGoogle();
   });
 
@@ -926,11 +948,11 @@
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
-                  e1Quota: 14,
+                  e4Quota: 6,
                   e2Quota: 4,
-                  e4Quota: 7,
-                  e3Quota: 2,
-                  maxTotalCandidates: 27,
+                  e1Quota: 4,
+                  e3Quota: 1,
+                  maxTotalCandidates: 15,
                   gracePeriodHours: 48
               })
           });
@@ -1001,6 +1023,8 @@
                           inboundStopIntent: card.inboundStopIntent || 'none',
                           inboundStopReason: card.inboundStopReason || '',
                           lastInboundText: card.lastInboundText || '',
+                          waWindowExpiresAtMs: card.waWindowExpiresAtMs ?? null,
+                          lastInboundMs: card.lastInboundMs ?? null,
                           runDate: planData.runDate,
                           action: card.action,
                           objective: card.objective,
@@ -1075,6 +1099,16 @@
           >
             ✓ {agendaCompletedStats.today} hoy
           </span>
+          {#if ciaDailyCap}
+            <span
+              class="cia-cap-pill"
+              class:cap-warn={ciaDailyCap.dailyLimit > 0 && ciaDailyCap.sentCount / ciaDailyCap.dailyLimit >= 0.8 && ciaDailyCap.sentCount < ciaDailyCap.dailyLimit}
+              class:cap-full={ciaDailyCap.sentCount >= ciaDailyCap.dailyLimit}
+              title={`Cupo diario anti-ban vía Zernio Oficial · Restantes: ${ciaDailyCap.remaining} · Modo: ${ciaDailyCap.ciaAutonomyMode}`}
+            >
+              🛡️ Zernio CIA hoy: {ciaDailyCap.sentCount}/{ciaDailyCap.dailyLimit} · {ciaDailyCap.ciaAutonomyMode === 'autonomous' ? 'Autónomo' : 'Asistido'}
+            </span>
+          {/if}
         </div>
         <p class="main-subtitle">Organiza tus citas de captación, visitas a propiedades y recordatorios de seguimiento.</p>
       </div>
@@ -1716,9 +1750,9 @@
                         <td colspan="6">
                           <CopilotoCardDetails
                             todoItem={currentTodo}
-                            on:complete={(e) => handleUpdateTodo(e.detail)}
+                            on:complete={(e) => { handleUpdateTodo(e.detail); loadCiaDailyCap(); }}
                             on:close={() => expandedCopilotoId = null}
-                            on:updated={() => loadTodos()}
+                            on:updated={() => { loadTodos(); loadCiaDailyCap(); }}
                           />
                         </td>
                       </tr>
@@ -1873,9 +1907,9 @@
                             <td colspan="5">
                               <CopilotoCardDetails
                                 todoItem={currentTodo}
-                                on:complete={(e) => handleUpdateTodo(e.detail)}
+                                on:complete={(e) => { handleUpdateTodo(e.detail); loadCiaDailyCap(); }}
                                 on:close={() => expandedCopilotoId = null}
-                                on:updated={() => loadTodos()}
+                                on:updated={() => { loadTodos(); loadCiaDailyCap(); }}
                               />
                             </td>
                           </tr>
@@ -1991,6 +2025,40 @@
   :global([data-theme="dark"]) .completed-today-pill {
     background: rgba(16, 185, 129, 0.2);
     color: #34d399;
+  }
+
+  .cia-cap-pill {
+    background: rgba(14, 165, 233, 0.12);
+    color: #0369a1;
+    border: 1px solid rgba(14, 165, 233, 0.3);
+    padding: 0.2rem 0.65rem;
+    border-radius: 99px;
+    font-size: 0.74rem;
+    font-weight: 700;
+  }
+
+  .cia-cap-pill.cap-warn {
+    background: rgba(245, 158, 11, 0.14);
+    color: #b45309;
+    border-color: rgba(245, 158, 11, 0.35);
+  }
+
+  .cia-cap-pill.cap-full {
+    background: rgba(239, 68, 68, 0.14);
+    color: #b91c1c;
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+
+  :global([data-theme="dark"]) .cia-cap-pill {
+    color: #7dd3fc;
+  }
+
+  :global([data-theme="dark"]) .cia-cap-pill.cap-warn {
+    color: #fcd34d;
+  }
+
+  :global([data-theme="dark"]) .cia-cap-pill.cap-full {
+    color: #fca5a5;
   }
 
   .main-subtitle {

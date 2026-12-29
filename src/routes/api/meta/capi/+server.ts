@@ -13,9 +13,15 @@ import {
 import {
 	getZernioWhatsAppDataset,
 	listZernioWhatsAppTemplates,
+	createZernioWhatsAppTemplate,
 	provisionZernioWhatsAppDataset,
 	sendZernioWhatsAppConversion
 } from '$lib/server/metaCapiClient';
+import {
+	CIA_DEFAULT_DAILY_LIMIT,
+	CIA_WHATSAPP_TEMPLATES,
+	getChihuahuaDateKey
+} from '$lib/server/ciaWhatsAppCore';
 
 const ALLOWED_EVENTS = new Set<MetaCapiEventName>(['LeadSubmitted', 'QualifiedLead']);
 
@@ -49,18 +55,26 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	if (action === 'status') {
 		const weekKey = getIsoWeekKey(nowMs);
-		const [datasetRes, templatesRes, storedCapiSnap, runtimeSnap, telemetrySnap] =
+		const dateKey = getChihuahuaDateKey(nowMs);
+		const [datasetRes, templatesRes, storedCapiSnap, runtimeSnap, telemetrySnap, ciaDailySnap] =
 			await Promise.all([
 				getZernioWhatsAppDataset(),
 				listZernioWhatsAppTemplates(),
 				admin.db.collection('system_config').doc('meta_capi').get(),
 				admin.db.collection('system_config').doc('eva_runtime').get(),
-				admin.db.collection('system_config').doc(`eva_telemetry_${weekKey}`).get()
+				admin.db.collection('system_config').doc(`eva_telemetry_${weekKey}`).get(),
+				admin.db.collection('system_config').doc(`cia_daily_${dateKey}`).get()
 			]);
 
 		const storedCapi = storedCapiSnap.exists ? (storedCapiSnap.data() || {}) : {};
 		const runtime = runtimeSnap.exists ? (runtimeSnap.data() || {}) : {};
 		const telemetry = telemetrySnap.exists ? (telemetrySnap.data() || {}) : {};
+		const ciaDailyData = ciaDailySnap.exists ? (ciaDailySnap.data() || {}) : {};
+		const dailyLimit =
+			Number.isFinite(Number(runtime.ciaDailyLimit)) && Number(runtime.ciaDailyLimit) > 0
+				? Math.floor(Number(runtime.ciaDailyLimit))
+				: CIA_DEFAULT_DAILY_LIMIT;
+		const ciaAutonomyMode = String(runtime.ciaAutonomyMode || 'assisted');
 
 		return json({
 			ok: true,
@@ -71,8 +85,53 @@ export const POST: RequestHandler = async ({ request }) => {
 			templatesError: templatesRes.error ?? null,
 			autonomyMode: String(runtime.autonomyMode || 'manual'),
 			weekKey,
-			telemetry
+			telemetry,
+			ciaDaily: {
+				dateKey,
+				sentCount: Number(ciaDailyData.sentCount || 0),
+				freeTextCount: Number(ciaDailyData.freeTextCount || 0),
+				templateCount: Number(ciaDailyData.templateCount || 0),
+				dailyLimit,
+				ciaAutonomyMode
+			}
 		});
+	}
+
+	if (action === 'provision_cia_templates') {
+		const existingRes = await listZernioWhatsAppTemplates();
+		const existingNames = new Set(
+			existingRes.templates.map((t) => String(t.name || '').trim().toLowerCase())
+		);
+
+		const created: Array<{ name: string; status: string }> = [];
+		const skipped: string[] = [];
+		const failed: Array<{ name: string; error: string }> = [];
+
+		for (const spec of CIA_WHATSAPP_TEMPLATES) {
+			if (existingNames.has(spec.name.toLowerCase())) {
+				skipped.push(spec.name);
+				continue;
+			}
+			const res = await createZernioWhatsAppTemplate(spec);
+			if (res.ok) {
+				created.push({ name: spec.name, status: res.templateStatus || 'PENDING' });
+			} else {
+				failed.push({ name: spec.name, error: res.error || `HTTP ${res.status}` });
+			}
+		}
+
+		const updatedList = await listZernioWhatsAppTemplates();
+		return json(
+			{
+				ok: failed.length === 0,
+				created,
+				skipped,
+				failed,
+				templates: updatedList.templates,
+				templatesError: updatedList.error ?? null
+			},
+			{ status: failed.length > 0 && created.length === 0 ? 502 : 200 }
+		);
 	}
 
 	if (action === 'provision_dataset') {

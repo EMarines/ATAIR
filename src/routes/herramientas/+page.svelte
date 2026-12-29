@@ -29,7 +29,7 @@
   // ESTADO DE ATAIR CONNECT · META CAPI & PLANTILLAS
   // ============================================================
   type TemplateRow = { name: string; status: string; category?: string; language?: string };
-  let statusCapi: 'idle'|'loading'|'provisioning'|'success'|'error' = 'idle';
+  let statusCapi: 'idle'|'loading'|'provisioning'|'provisioning_templates'|'success'|'error' = 'idle';
   let capiError = '';
   let capiMessage = '';
   let capiDatasetId: string | null = null;
@@ -40,6 +40,7 @@
   let capiTemplates: TemplateRow[] = [];
   let capiTemplatesError = '';
   let capiDatasetError = '';
+  let ciaDaily: { dateKey: string; sentCount: number; freeTextCount: number; templateCount: number; dailyLimit: number; ciaAutonomyMode: string } | null = null;
 
   async function checkMetaCapiStatus() {
     statusCapi = 'loading';
@@ -71,6 +72,7 @@
       capiAutonomyMode = data.autonomyMode || 'manual';
       capiWeekKey = data.weekKey || '';
       capiTelemetry = data.telemetry || null;
+      ciaDaily = data.ciaDaily || null;
       statusCapi = 'success';
     } catch (err: any) {
       capiError = err?.message || 'Error de red consultando Meta CAPI.';
@@ -106,6 +108,47 @@
       await checkMetaCapiStatus();
     } catch (err: any) {
       capiError = err?.message || 'Error de red vinculando Dataset Meta CAPI.';
+      statusCapi = 'error';
+    }
+  }
+
+  async function provisionCiaTemplates() {
+    statusCapi = 'provisioning_templates';
+    capiError = '';
+    capiMessage = '';
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/meta/capi', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'provision_cia_templates' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com, emarines@live.com.mx o cla-ve@hotmail.com) para crear plantillas CIA.';
+        statusCapi = 'error';
+        return;
+      }
+      if (Array.isArray(data.templates)) {
+        capiTemplates = data.templates;
+      }
+      const createdCount = Array.isArray(data.created) ? data.created.length : 0;
+      const skippedCount = Array.isArray(data.skipped) ? data.skipped.length : 0;
+      const failedList = Array.isArray(data.failed) ? data.failed : [];
+
+      if (failedList.length > 0) {
+        capiError = `Fallaron ${failedList.length}: ${failedList.map((f: any) => `${f.name} (${f.error})`).join(' · ')}`;
+      }
+      capiMessage = `Plantillas CIA procesadas: ${createdCount} creada(s) · ${skippedCount} ya existía(n).`;
+      await checkMetaCapiStatus();
+      if (failedList.length > 0) {
+        capiError = `Fallaron ${failedList.length}: ${failedList.map((f: any) => `${f.name} (${f.error})`).join(' · ')}`;
+      }
+      if (createdCount > 0 || skippedCount > 0) {
+        capiMessage = `Plantillas CIA procesadas: ${createdCount} creada(s) · ${skippedCount} ya existía(n).`;
+      }
+    } catch (err: any) {
+      capiError = err?.message || 'Error de red creando plantillas CIA.';
       statusCapi = 'error';
     }
   }
@@ -399,6 +442,14 @@
               </span>
             </div>
           {/if}
+          {#if ciaDaily}
+            <div class="tool-info-row">
+              <span class="info-label">CIA Zernio hoy ({ciaDaily.dateKey})</span>
+              <span class="info-value">
+                {ciaDaily.sentCount}/{ciaDaily.dailyLimit} · Modo {ciaDaily.ciaAutonomyMode} (24h: {ciaDaily.freeTextCount} · Plantillas: {ciaDaily.templateCount})
+              </span>
+            </div>
+          {/if}
         </div>
 
         {#if capiMessage}
@@ -433,7 +484,7 @@
           <button
             class="btn-tool btn-capi-status"
             on:click={checkMetaCapiStatus}
-            disabled={statusCapi === 'loading' || statusCapi === 'provisioning'}
+            disabled={statusCapi === 'loading' || statusCapi === 'provisioning' || statusCapi === 'provisioning_templates'}
           >
             {#if statusCapi === 'loading'}
               <span class="btn-spinner"></span>
@@ -446,13 +497,26 @@
           <button
             class="btn-tool btn-capi-provision"
             on:click={provisionMetaCapiDataset}
-            disabled={statusCapi === 'loading' || statusCapi === 'provisioning'}
+            disabled={statusCapi === 'loading' || statusCapi === 'provisioning' || statusCapi === 'provisioning_templates'}
           >
             {#if statusCapi === 'provisioning'}
               <span class="btn-spinner"></span>
               Vinculando...
             {:else}
               Vincular / Activar Meta CAPI Dataset
+            {/if}
+          </button>
+
+          <button
+            class="btn-tool btn-capi-templates"
+            on:click={provisionCiaTemplates}
+            disabled={statusCapi === 'loading' || statusCapi === 'provisioning' || statusCapi === 'provisioning_templates'}
+          >
+            {#if statusCapi === 'provisioning_templates'}
+              <span class="btn-spinner"></span>
+              Enviando a Meta...
+            {:else}
+              Crear / Enviar 4 Plantillas CIA (614 540 4003)
             {/if}
           </button>
         </div>
@@ -741,7 +805,7 @@
 
   @media (min-width: 768px) {
     .capi-actions-row {
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
     }
   }
 
@@ -755,8 +819,14 @@
     box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3);
   }
 
+  .btn-capi-templates {
+    background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+    box-shadow: 0 4px 14px rgba(245, 158, 11, 0.3);
+  }
+
   .btn-capi-status:hover:not(:disabled),
-  .btn-capi-provision:hover:not(:disabled) {
+  .btn-capi-provision:hover:not(:disabled),
+  .btn-capi-templates:hover:not(:disabled) {
     transform: translateY(-2px);
   }
 

@@ -3,6 +3,7 @@ import {
 	buildZernioConversionPayload,
 	type MetaCapiEventName
 } from '$lib/server/metaCapiCore';
+import type { CiaTemplateSpec } from '$lib/server/ciaWhatsAppCore';
 
 const DEFAULT_ZERNIO_BASE_URL = 'https://zernio.com/api/v1';
 
@@ -369,6 +370,96 @@ export async function listZernioWhatsAppTemplates(
 			templates: [],
 			raw: {},
 			error: err instanceof Error ? err.message : 'Network error reading templates'
+		};
+	}
+}
+
+export interface ZernioCreateTemplateResult {
+	ok: boolean;
+	status: number;
+	name: string;
+	templateStatus?: string;
+	raw: Record<string, any>;
+	error?: string;
+}
+
+/**
+ * Crea y envía a aprobación de Meta una plantilla oficial de WhatsApp en Zernio
+ * (`POST /v1/whatsapp/templates`).
+ */
+export async function createZernioWhatsAppTemplate(
+	spec: CiaTemplateSpec,
+	fetchImpl: typeof fetch = fetch
+): Promise<ZernioCreateTemplateResult> {
+	const cfg = getZernioConfig();
+	if (!cfg.apiKey || !cfg.accountId) {
+		return {
+			ok: false,
+			status: 503,
+			name: spec.name,
+			raw: {},
+			error: 'Missing Zernio API credentials'
+		};
+	}
+
+	try {
+		const res = await fetchImpl(`${cfg.baseUrl}/whatsapp/templates`, {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${cfg.apiKey}`,
+				'Content-Type': 'application/json'
+			},
+			body: JSON.stringify({
+				accountId: cfg.accountId,
+				name: spec.name,
+				category: spec.category,
+				language: spec.language,
+				components: spec.components
+			}),
+			signal: AbortSignal.timeout(12_000)
+		});
+
+		let data: Record<string, any> = {};
+		try {
+			data = (await res.json()) as Record<string, any>;
+		} catch {
+			data = {};
+		}
+
+		const templateStatus =
+			String(data?.status || data?.template?.status || data?.data?.status || '')
+				.trim()
+				.toUpperCase() || undefined;
+
+		if (!res.ok) {
+			const errorMsg =
+				data?.error?.message ||
+				data?.message ||
+				(typeof data?.error === 'string' ? data.error : res.statusText);
+			return {
+				ok: false,
+				status: res.status,
+				name: spec.name,
+				templateStatus,
+				raw: data,
+				error: `Zernio Template Create (${res.status}): ${errorMsg}`
+			};
+		}
+
+		return {
+			ok: true,
+			status: res.status,
+			name: spec.name,
+			templateStatus: templateStatus || 'PENDING',
+			raw: data
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			status: 0,
+			name: spec.name,
+			raw: {},
+			error: err instanceof Error ? err.message : 'Network error creating template'
 		};
 	}
 }

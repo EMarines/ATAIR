@@ -402,6 +402,11 @@ export interface CopilotoTodoMeta {
   proposedCloseReason?: string;
   proposedCloseAt?: number;
   executedAt?: number;
+  waWindowExpiresAtMs?: number | null;
+  lastInboundMs?: number | null;
+  lastZernioWamid?: string | null;
+  lastZernioDeliveryType?: 'free_text' | 'template' | string;
+  lastZernioTemplateName?: string | null;
 }
 
 export interface Todo {

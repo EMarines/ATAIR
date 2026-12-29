@@ -2,7 +2,13 @@ import { timingSafeEqual } from 'node:crypto';
 import type { Contact, Property, WaEvent } from '$lib/types';
 import { isAvailableProperty, isPaymentModeCompatible } from '$lib/functions/propertyMatching';
 
-export type WaSendOrigin = 'eva' | 'crm_manual' | 'crm_broadcast' | 'crm_welcome';
+export type WaSendOrigin =
+	| 'eva'
+	| 'crm_manual'
+	| 'crm_broadcast'
+	| 'crm_welcome'
+	| 'cia_assisted'
+	| 'cia_autonomous';
 export type WaSendMode = 'welcome' | 'broadcast' | 'manual' | 'eva';
 
 export interface AuthorizedSender {

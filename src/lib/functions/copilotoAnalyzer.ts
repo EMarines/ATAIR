@@ -93,6 +93,8 @@ export interface CopilotoAnalyzedCard {
 	inboundStopIntent?: InboundStopIntent;
 	inboundStopReason?: string;
 	lastInboundText?: string;
+	waWindowExpiresAtMs?: number | null;
+	lastInboundMs?: number | null;
 }
 
 const GEMINI_RESPONSE_SCHEMA = {
@@ -1257,7 +1259,11 @@ export async function analyzeCandidateWithGemini(
 	fetchFn: typeof fetch = fetch
 ): Promise<CopilotoAnalyzedCard> {
 	const summary = summarizeContactBinnacles(binnacles, candidate);
-	const fallback = buildFallbackCopilotoCard(candidate, summary);
+	const fallback: CopilotoAnalyzedCard = {
+		...buildFallbackCopilotoCard(candidate, summary),
+		waWindowExpiresAtMs: candidate.waWindowExpiresAtMs ?? null,
+		lastInboundMs: summary.lastInboundMs ?? null
+	};
 
 	// Regla determinística global (cualquier etapa): respuesta de pausa/rechazo, #642/#643 y E4 +6d salen directas sin LLM ni links
 	if (

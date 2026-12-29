@@ -2,7 +2,7 @@
 	import { createEventDispatcher } from 'svelte';
 	import { doc, updateDoc } from 'firebase/firestore';
 	import { db } from '$lib/firebase_toggle';
-	import { sendWhatsApp } from '$lib/functions/whatsapp';
+	import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
 	import { infoToBinnacle } from '$lib/functions/binnSaver';
 	import {
 		applyProposalToCopilotoMeta,
@@ -35,6 +35,24 @@
 			meta.e4SaturationStep === 'post_checkin_inactive' ||
 			isStopOrPauseCard) &&
 		!draftText.trim();
+
+	$: isWindowOpenClient =
+		Number(meta.waWindowExpiresAtMs || 0) > Date.now() ||
+		(Number(meta.lastInboundMs || 0) > 0 && Date.now() - Number(meta.lastInboundMs) < 86_400_000);
+
+	$: clientTemplateName =
+		meta.stage === 'PAU' || meta.isPausedCheckIn || meta.coldStep === 'step1_check'
+			? 'reactivacion_permiso_matchhome'
+			: meta.coldStep === 'step2_send_link' || (meta.stage === 'E3' && Boolean(meta.e3FormUrl))
+				? 'actualizar_busqueda_matchhome'
+				: !meta.isE4SaturationCheckIn &&
+						Array.isArray(meta.propertyIds) &&
+						meta.propertyIds.length > 0 &&
+						(meta.stage === 'E4' ||
+							meta.stage === 'E1' ||
+							(meta.stage === 'E2' && meta.e2Step === 'send_options'))
+					? 'nuevo_inventario_match'
+					: 'seguimiento_busqueda_matchhome';
 
 	let lastTodoId = todoItem?.id || '';
 	let draftText = todoItem.copilotoMeta?.whatsappDraft || '';
@@ -165,72 +183,47 @@
 	}
 
 	async function executeWhatsAppSend() {
-		if (!meta.telephon || isBusy) return;
+		if (!meta.telephon || !meta.contactId || isBusy) return;
 		isBusy = true;
 		feedbackMsg = '';
 		try {
-			sendWhatsApp(meta.telephon, draftText);
-
-			if (
-				(meta.stage === 'E4' ||
-					meta.stage === 'E1' ||
-					(meta.stage === 'E2' && meta.e2Step === 'send_options')) &&
-				Array.isArray(meta.propertyIds) &&
-				meta.propertyIds.length > 0
-			) {
-				for (const propId of meta.propertyIds) {
-					await infoToBinnacle({
-						date: Date.now(),
-						to: meta.contactId,
-						comment: propId,
-						action: 'Propiedad enviada: '
-					});
-				}
-			} else {
-				const isPausedCard = meta.stage === 'PAU' || Boolean(meta.isPausedCheckIn);
-				const actionLabel = isPausedCard
-					? 'Chequeo trimestral Pausado (Copiloto): '
-					: meta.isE4SaturationCheckIn
-						? 'Chequeo anti-saturación E4 (Copiloto): '
-						: meta.coldStep === 'step1_check'
-							? 'Reactivación E3 Paso 1 (Copiloto): '
-							: meta.coldStep === 'step2_send_link'
-								? 'Reactivación E3 Paso 2 - Link /buscar (Copiloto): '
-								: meta.stage === 'E3'
-									? 'Formulario E3 enviado por WhatsApp: '
-									: 'WhatsApp Copiloto enviado: ';
-				await infoToBinnacle({
-					date: Date.now(),
-					to: meta.contactId,
-					comment: draftText.slice(0, 220),
-					action: actionLabel
-				});
+			const headers = await getFirebaseAuthHeaders();
+			const res = await fetch('/api/copiloto/send-whatsapp', {
+				method: 'POST',
+				headers,
+				body: JSON.stringify({
+					contactId: meta.contactId,
+					todoId: todoItem.id,
+					draftText,
+					meta
+				})
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok || !data?.success) {
+				feedbackMsg = '⚠️ ' + (data?.error || `Error enviando por Zernio (HTTP ${res.status})`);
+				return;
 			}
 
 			const isPausedCard = meta.stage === 'PAU' || Boolean(meta.isPausedCheckIn);
-			const nowMs = Date.now();
-			const contactPatch: Record<string, any> = {
-				lastContact: nowMs
-			};
-			// En chequeo PAU: NO reactivar al cliente; permanece en pausa y se reprograma 3 meses más
-			if (isPausedCard) {
-				contactPatch.isActive = false;
-				contactPatch.inactiveReason = 'pausado';
-				contactPatch.reactivateAt = nowMs + 90 * 86_400_000;
-			}
-
-			await updateDoc(doc(db, 'contacts', meta.contactId), contactPatch).catch(() => {});
+			const deliveryLabel =
+				data.deliveryType === 'free_text'
+					? 'Texto libre 24h'
+					: `Plantilla ${data.templateName || clientTemplateName}`;
+			const capLabel = data.dailyCap
+				? ` · Cupo hoy: ${data.dailyCap.sentCount}/${data.dailyCap.dailyLimit}`
+				: '';
 
 			feedbackMsg = isPausedCard
-				? '✅ Chequeo enviado. El contacto sigue en PAUSA (próximo chequeo en 3 meses salvo que confirme reinicio).'
-				: '✅ WhatsApp abierto y registrado en bitácora.';
+				? `✅ Chequeo enviado vía Zernio Oficial (${deliveryLabel}${capLabel}). El contacto sigue en PAUSA (próximo chequeo en 3 meses).`
+				: `✅ Enviado vía Zernio Oficial (${deliveryLabel}${capLabel}).`;
+
 			if (!todoItem.isCompleted) {
 				dispatch('complete', todoItem);
 			} else {
 				dispatch('updated');
 			}
 		} catch (err: any) {
-			feedbackMsg = '⚠️ Error al registrar envío: ' + (err?.message || err);
+			feedbackMsg = '⚠️ Error de red enviando por Zernio: ' + (err?.message || err);
 		} finally {
 			isBusy = false;
 		}
@@ -258,16 +251,37 @@
 					: 'Se intentó llamada telefónica y no contestó.'
 			});
 
-			if (!answered && alsoSendWhatsApp && meta.telephon && draftText.trim()) {
-				sendWhatsApp(meta.telephon, draftText);
-				await infoToBinnacle({
-					date: Date.now(),
-					to: meta.contactId,
-					action: isE4Sat
-						? 'Chequeo anti-saturación E4 - WA tras llamada (Copiloto): '
-						: 'WhatsApp tras llamada sin respuesta (Copiloto): ',
-					comment: draftText.slice(0, 220)
+			let waSentOk = false;
+			let waErrorMsg = '';
+			let waDeliveryLabel = '';
+			let waCapLabel = '';
+
+			if (!answered && alsoSendWhatsApp && meta.telephon && meta.contactId) {
+				const headers = await getFirebaseAuthHeaders();
+				const res = await fetch('/api/copiloto/send-whatsapp', {
+					method: 'POST',
+					headers,
+					body: JSON.stringify({
+						contactId: meta.contactId,
+						todoId: todoItem.id,
+						draftText,
+						meta,
+						afterMissedCall: true
+					})
 				});
+				const data = await res.json().catch(() => ({}));
+				if (!res.ok || !data?.success) {
+					waErrorMsg = data?.error || `Error enviando por Zernio (HTTP ${res.status})`;
+				} else {
+					waSentOk = true;
+					waDeliveryLabel =
+						data.deliveryType === 'free_text'
+							? 'Texto libre 24h'
+							: `Plantilla ${data.templateName || 'seguimiento_busqueda_matchhome'}`;
+					waCapLabel = data.dailyCap
+						? ` · Cupo hoy: ${data.dailyCap.sentCount}/${data.dailyCap.dailyLimit}`
+						: '';
+				}
 			}
 
 			await updateDoc(doc(db, 'contacts', meta.contactId), {
@@ -275,10 +289,16 @@
 				...(answered ? { lastResponse: Date.now() } : {})
 			}).catch(() => {});
 
+			if (!answered && alsoSendWhatsApp && !waSentOk) {
+				feedbackMsg = `📝 Llamada sin respuesta registrada, pero el WhatsApp NO se envió por Zernio: ${waErrorMsg}`;
+				dispatch('updated');
+				return;
+			}
+
 			feedbackMsg = answered
 				? '✅ Llamada registrada. Puedes actualizar la ficha o marcar completada.'
-				: alsoSendWhatsApp
-					? '✅ Llamada sin respuesta registrada y WhatsApp abierto para enviar colgando.'
+				: waSentOk
+					? `✅ Llamada sin respuesta registrada y WhatsApp enviado vía Zernio Oficial (${waDeliveryLabel}${waCapLabel}).`
 					: '📝 Llamada sin respuesta registrada en bitácora.';
 
 			if (!todoItem.isCompleted) {
@@ -620,6 +640,13 @@
 				</div>
 			</div>
 		{:else}
+		<div class="zernio-channel-banner" class:window-open={isWindowOpenClient}>
+			{#if isWindowOpenClient}
+				🟢 Ventana 24h abierta · Zernio enviará tu texto libre (Gratis · 100% Anti-Ban)
+			{:else}
+				🟡 Fuera de 24h · Zernio enviará plantilla oficial: <strong>{clientTemplateName}</strong> (100% Anti-Ban)
+			{/if}
+		</div>
 		<div class="info-label">💬 Mensaje WhatsApp Redactado (Editable)</div>
 		<textarea
 			class="draft-textarea"
@@ -641,9 +668,9 @@
 					class="btn-exec btn-no-answer"
 					on:click={() => logCallOutcome(false, true)}
 					disabled={isBusy || !meta.telephon}
-					title="Registra llamada sin respuesta y abre WhatsApp colgando en 1 clic"
+					title="Registra llamada sin respuesta y envía WhatsApp vía Zernio Oficial en 1 clic"
 				>
-					✗ No contestó + WA
+					✗ No contestó + WA (Zernio)
 				</button>
 				<button type="button" class="btn-exec btn-wa-alt" on:click={() => logCallOutcome(false, false)} disabled={isBusy} title="Solo registrar llamada sin respuesta">
 					✗ Solo no contestó
@@ -1232,6 +1259,31 @@
 		background: rgba(148, 163, 184, 0.2);
 		color: inherit;
 		border: 1px solid rgba(148, 163, 184, 0.35);
+	}
+
+	.zernio-channel-banner {
+		margin-bottom: 0.6rem;
+		padding: 0.5rem 0.8rem;
+		border-radius: 8px;
+		font-size: 0.78rem;
+		font-weight: 600;
+		background: rgba(245, 158, 11, 0.12);
+		border: 1px solid rgba(245, 158, 11, 0.35);
+		color: #b45309;
+	}
+
+	.zernio-channel-banner.window-open {
+		background: rgba(16, 185, 129, 0.12);
+		border-color: rgba(16, 185, 129, 0.35);
+		color: #047857;
+	}
+
+	:global([data-theme="dark"]) .zernio-channel-banner {
+		color: #fcd34d;
+	}
+
+	:global([data-theme="dark"]) .zernio-channel-banner.window-open {
+		color: #6ee7b7;
 	}
 
 	.feedback-line {
