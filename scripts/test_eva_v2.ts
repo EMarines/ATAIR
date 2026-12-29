@@ -18,6 +18,10 @@ import {
 	resolveHandoffFromAnalysis,
 	validateEvaReplySafety
 } from '../src/lib/server/evaV2Core';
+import {
+	buildAutoInboundFollowUpTodo,
+	getNextBusinessDayChihuahua10AmMs
+} from '../src/lib/server/waInboundCore';
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -525,6 +529,53 @@ test('Inventory scopes to preferredZones first and strictly enforces $3M budget'
 	});
 	assert.deepEqual(res.recommendedPublicIds, ['MH-300']);
 	assert.equal(res.recommendedPublicIds.includes('EB-WC7746'), false);
+});
+
+test('Next business day Chihuahua 10 AM avoids UTC date shift across weekends', () => {
+	// Lunes 2026-12-28 18:00 Chihuahua = 2026-12-29T00:00:00Z -> Martes 2026-12-29 10:00 Chihuahua (16:00Z)
+	const monEve = getNextBusinessDayChihuahua10AmMs(Date.parse('2026-12-29T00:00:00Z'));
+	assert.equal(monEve.runDate, '2026-12-29');
+	assert.equal(monEve.endTaskMs, Date.parse('2026-12-29T16:00:00Z'));
+
+	// Viernes 2026-12-25 15:00 Chihuahua = 2026-12-25T21:00:00Z -> Lunes 2026-12-28 10:00 Chihuahua (16:00Z)
+	const fri = getNextBusinessDayChihuahua10AmMs(Date.parse('2026-12-25T21:00:00Z'));
+	assert.equal(fri.runDate, '2026-12-28');
+	assert.equal(fri.endTaskMs, Date.parse('2026-12-28T16:00:00Z'));
+
+	// Domingo 2026-12-27 20:00 Chihuahua = 2026-12-28T02:00:00Z (ya es lunes en UTC!) -> Lunes 2026-12-28 10:00 Chihuahua
+	const sunEve = getNextBusinessDayChihuahua10AmMs(Date.parse('2026-12-28T02:00:00Z'));
+	assert.equal(sunEve.runDate, '2026-12-28');
+	assert.equal(sunEve.endTaskMs, Date.parse('2026-12-28T16:00:00Z'));
+});
+
+test('Auto inbound follow-up todo uses deterministic ID and Copiloto E1 schema', () => {
+	const createdMs = Date.parse('2026-12-29T00:00:00Z'); // Lun 18:00 Chihuahua
+	const { taskId, todo } = buildAutoInboundFollowUpTodo({
+		contactId: 'lead_wa_123',
+		contact: {
+			name: 'Juan Pérez',
+			lastname: '',
+			telephon: '6145551234',
+			contactStage: 'Etapa 1 · Primer Contacto',
+			typeContact: 'Comprador',
+			createdAt: createdMs,
+			isActive: true,
+			locaProperty: [],
+			tagsProperty: [],
+			plazaId: 'chihuahua',
+			associatedId: null as any
+		} as any,
+		propHint: 'EB-WC7893',
+		createdAtMs: createdMs
+	});
+	assert.equal(taskId, 'auto_wa_e1_lead_wa_123');
+	assert.equal(todo.id, 'auto_wa_e1_lead_wa_123');
+	assert.equal(todo.source, 'atair_copiloto');
+	assert.equal(todo.timeTask, '10:00');
+	assert.equal(todo.plazaId, 'chihuahua');
+	assert.equal((todo.copilotoMeta as any)?.stage, 'E1');
+	assert.equal((todo.copilotoMeta as any)?.runDate, '2026-12-29');
+	assert.equal(todo.endTask, Date.parse('2026-12-29T16:00:00Z'));
 });
 
 console.log(`\nALL ${passed} EVA V2 TESTS PASSED`);

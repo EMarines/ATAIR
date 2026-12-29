@@ -1,6 +1,8 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Contact, WaEvent } from '$lib/types';
 import type { RawIncomingMedia } from '$lib/server/waEventsAdmin';
+import { buildSingleCopilotoCandidate } from '$lib/functions/copilotoPlanner';
+import { buildFallbackCopilotoCard, summarizeContactBinnacles } from '$lib/functions/copilotoAnalyzer';
 
 type AuditStatus = NonNullable<WaEvent['auditStatus']>;
 type WaAdAttribution = NonNullable<Contact['waAdAttribution']>;
@@ -570,4 +572,171 @@ export function buildHumanEchoContactPatch(params: {
   }
 
   return patch;
+}
+
+const WEEKDAY_MAP: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6
+};
+
+/**
+ * Calcula las 10:00 AM del siguiente día hábil en hora `America/Chihuahua`
+ * (independiente de que Vercel corra en UTC). Vie -> Lun, Sáb -> Lun, Dom–Jue -> +1 día.
+ */
+export function getNextBusinessDayChihuahua10AmMs(baseMs = Date.now()): {
+  endTaskMs: number;
+  runDate: string;
+} {
+  const dateParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chihuahua',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    weekday: 'short'
+  }).formatToParts(new Date(baseMs));
+
+  const getPart = (type: string) => dateParts.find((p) => p.type === type)?.value || '';
+  const year = Number(getPart('year'));
+  const month = Number(getPart('month'));
+  const day = Number(getPart('day'));
+  const weekday = WEEKDAY_MAP[getPart('weekday')] ?? 1;
+
+  const daysToAdd = weekday === 5 ? 3 : weekday === 6 ? 2 : 1;
+  const targetUtcDate = new Date(Date.UTC(year, month - 1, day + daysToAdd));
+  const ty = targetUtcDate.getUTCFullYear();
+  const tm = targetUtcDate.getUTCMonth() + 1;
+  const td = targetUtcDate.getUTCDate();
+  const runDate = `${ty}-${String(tm).padStart(2, '0')}-${String(td).padStart(2, '0')}`;
+
+  // Obtener offset real de America/Chihuahua en la fecha objetivo (mediodía UTC como pivote)
+  const noonUtcMs = Date.UTC(ty, tm - 1, td, 12, 0, 0);
+  const timeParts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Chihuahua',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(new Date(noonUtcMs));
+  let chHour = Number(timeParts.find((p) => p.type === 'hour')?.value ?? '6');
+  if (chHour === 24) chHour = 0;
+  const chMinute = Number(timeParts.find((p) => p.type === 'minute')?.value ?? '0');
+  const offsetMinutes = chHour * 60 + chMinute - 12 * 60;
+
+  const endTaskMs = Date.UTC(ty, tm - 1, td, 10, 0, 0) - offsetMinutes * 60_000;
+  return { endTaskMs, runDate };
+}
+
+/**
+ * Construye la tarea automática de seguimiento E1 para el siguiente día hábil
+ * usando el mismo esquema `ATAIR Copiloto` de `AddContact.svelte` y un ID determinístico
+ * (`auto_wa_e1_{contactId}`) para evitar duplicados en reintentos de webhook.
+ */
+export function buildAutoInboundFollowUpTodo(params: {
+  contactId: string;
+  contact: Contact;
+  propHint?: string;
+  createdAtMs: number;
+}): { taskId: string; todo: Record<string, unknown> } {
+  const taskId = `auto_wa_e1_${params.contactId}`;
+  const { endTaskMs, runDate } = getNextBusinessDayChihuahua10AmMs(params.createdAtMs);
+  const contactWithId: Contact = { ...params.contact, id: params.contactId };
+  const plazaId = params.contact.plazaId || 'chihuahua';
+  const associatedId = params.contact.associatedId ?? null;
+
+  const candidate = buildSingleCopilotoCandidate(contactWithId, [], {
+    baseUrl: 'https://matchhome.vercel.app',
+    propHint: params.propHint || ''
+  });
+
+  if (candidate) {
+    const summary = summarizeContactBinnacles([], candidate);
+    const card = buildFallbackCopilotoCard(candidate, summary);
+    return {
+      taskId,
+      todo: {
+        id: taskId,
+        task: card.taskTitle,
+        endTask: endTaskMs,
+        timeTask: '10:00',
+        timeString: '10:00',
+        notes: card.objective,
+        isCompleted: false,
+        createdAt: params.createdAtMs,
+        contactId: params.contactId,
+        type: 'ATAIR Copiloto',
+        source: 'atair_copiloto',
+        user: '',
+        recurrence: 'NONE',
+        completedAt: null,
+        plazaId,
+        associatedId,
+        actorType: 'system',
+        actorId: 'zernio_inbound',
+        copilotoMeta: {
+          contactId: card.contactId,
+          fullName: card.fullName,
+          telephon: card.telephon,
+          stage: card.stage,
+          priority: card.priority,
+          isE1Over10Days: card.isE1Over10Days ?? false,
+          ...(card.e1Step ? { e1Step: card.e1Step } : {}),
+          ...(card.e2Step ? { e2Step: card.e2Step } : {}),
+          missingProfileFields: card.missingProfileFields || [],
+          askIfSellingProperty: card.askIfSellingProperty ?? false,
+          isColdOver180Days: card.isColdOver180Days ?? false,
+          ...(card.coldStep ? { coldStep: card.coldStep } : {}),
+          repliedToStep1: card.repliedToStep1 ?? false,
+          daysSinceLastTouch: card.daysSinceLastTouch ?? 0,
+          runDate,
+          action: card.action,
+          objective: card.objective,
+          why: card.why,
+          recommendedExecution: card.recommendedExecution,
+          whatsappDraft: card.whatsappDraft,
+          suggestedStageChange: card.suggestedStageChange,
+          propertyIds: card.propertyIds || [],
+          propertyLinks: card.propertyLinks || [],
+          e3FormUrl: card.e3FormUrl || '',
+          callsWithoutReply: card.callsWithoutReply || 0,
+          propertySendsWithoutReply: card.propertySendsWithoutReply || 0,
+          proposedClose: false
+        }
+      }
+    };
+  }
+
+  const fullName = `${params.contact.name || ''} ${params.contact.lastname || ''}`.trim() || 'Lead WhatsApp';
+  return {
+    taskId,
+    todo: {
+      id: taskId,
+      task: `Seguimiento: ${fullName}`,
+      endTask: endTaskMs,
+      timeTask: '10:00',
+      timeString: '10:00',
+      notes: [
+        'Seguimiento inicial de lead automático WhatsApp / Meta Ads.',
+        `Teléfono: ${params.contact.telephon || 'Sin teléfono'}`,
+        params.propHint ? `Propiedad de interés: ${params.propHint}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      isCompleted: false,
+      createdAt: params.createdAtMs,
+      contactId: params.contactId,
+      type: 'Seguimiento Etapa 1',
+      source: 'atair_copiloto',
+      user: '',
+      recurrence: 'NONE',
+      completedAt: null,
+      plazaId,
+      associatedId,
+      actorType: 'system',
+      actorId: 'zernio_inbound'
+    }
+  };
 }

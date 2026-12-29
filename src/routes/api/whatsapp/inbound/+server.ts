@@ -1,5 +1,6 @@
 import { json, type RequestHandler } from '@sveltejs/kit';
 import { env } from '$env/dynamic/private';
+import type { Contact } from '$lib/types';
 import { getFirebaseAdmin } from '$lib/server/firebaseAdmin';
 import {
   appendEvaDebounceAdmin,
@@ -10,6 +11,7 @@ import {
   stageAdminWaMedia
 } from '$lib/server/waEventsAdmin';
 import {
+  buildAutoInboundFollowUpTodo,
   buildHumanEchoContactPatch,
   buildInboundContactPatch,
   buildPhoneVariants,
@@ -165,6 +167,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
       if (decision.matchedPublicId) {
         newContact.matchedPublicId = decision.matchedPublicId;
+        newContact.propCont = decision.matchedPublicId;
       }
 
       if (hasValidReferral(event.referral)) {
@@ -189,6 +192,21 @@ export const POST: RequestHandler = async ({ request }) => {
       await newRef.set(newContact);
       contactId = newRef.id;
       existingData = newContact;
+
+      // Crear tarea automática Copiloto para el siguiente día hábil (10:00 AM Chihuahua, idempotente)
+      const { taskId, todo } = buildAutoInboundFollowUpTodo({
+        contactId,
+        contact: newContact as unknown as Contact,
+        propHint: decision.matchedPublicId || event.referral?.headline || '',
+        createdAtMs: event.timestampMs
+      });
+      await admin.db
+        .collection('todos')
+        .doc(taskId)
+        .set(todo, { merge: true })
+        .catch((err) =>
+          console.warn(`[WA Inbound] Error creando tarea automática E1 (${taskId}):`, err)
+        );
     }
 
     if (event.isEcho) {
