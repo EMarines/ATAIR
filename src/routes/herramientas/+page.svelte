@@ -1,5 +1,6 @@
 <script lang="ts">
   import { db } from '$lib/firebase_toggle';
+  import { getFirebaseAuthHeaders } from '$lib/firebase/authHeaders';
   import { syncEasyBrokerProperties } from '$lib/easybroker';
   import PropertyNavActions from '$lib/components/PropertyNavActions.svelte';
 
@@ -18,11 +19,96 @@
   let writeProgress = { saved: 0, total: 0 };
 
   // ============================================================
-  // ESTADO DE LIMPIEZA
+  // ESTADO DE DEPURACIÓN
   // ============================================================
   let statusCL: 'idle'|'loading'|'success'|'error' = 'idle';
   let errorCL = '';
   let lastSyncCL = getLastSync(LS_KEY_CL);
+
+  // ============================================================
+  // ESTADO DE ATAIR CONNECT · META CAPI & PLANTILLAS
+  // ============================================================
+  type TemplateRow = { name: string; status: string; category?: string; language?: string };
+  let statusCapi: 'idle'|'loading'|'provisioning'|'success'|'error' = 'idle';
+  let capiError = '';
+  let capiMessage = '';
+  let capiDatasetId: string | null = null;
+  let capiStoredDatasetId: string | null = null;
+  let capiAutonomyMode = '';
+  let capiWeekKey = '';
+  let capiTelemetry: Record<string, any> | null = null;
+  let capiTemplates: TemplateRow[] = [];
+  let capiTemplatesError = '';
+  let capiDatasetError = '';
+
+  async function checkMetaCapiStatus() {
+    statusCapi = 'loading';
+    capiError = '';
+    capiMessage = '';
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/meta/capi', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'status' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com o cla-ve@hotmail.com) para consultar ATAIR Connect.';
+        statusCapi = 'error';
+        return;
+      }
+      if (!res.ok || !data?.ok) {
+        capiError = data?.error || `Error consultando estado (HTTP ${res.status})`;
+        statusCapi = 'error';
+        return;
+      }
+      capiDatasetId = data.datasetId ?? null;
+      capiStoredDatasetId = data.storedDatasetId ?? null;
+      capiDatasetError = data.datasetError ?? '';
+      capiTemplates = Array.isArray(data.templates) ? data.templates : [];
+      capiTemplatesError = data.templatesError ?? '';
+      capiAutonomyMode = data.autonomyMode || 'manual';
+      capiWeekKey = data.weekKey || '';
+      capiTelemetry = data.telemetry || null;
+      statusCapi = 'success';
+    } catch (err: any) {
+      capiError = err?.message || 'Error de red consultando Meta CAPI.';
+      statusCapi = 'error';
+    }
+  }
+
+  async function provisionMetaCapiDataset() {
+    statusCapi = 'provisioning';
+    capiError = '';
+    capiMessage = '';
+    try {
+      const headers = await getFirebaseAuthHeaders();
+      const res = await fetch('/api/meta/capi', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'provision_dataset' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401 || res.status === 403) {
+        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com o cla-ve@hotmail.com) para activar Meta CAPI.';
+        statusCapi = 'error';
+        return;
+      }
+      if (!res.ok || !data?.ok) {
+        capiError = data?.error || `Error vinculando Dataset Meta CAPI (HTTP ${res.status})`;
+        statusCapi = 'error';
+        return;
+      }
+      capiMessage = data.datasetId
+        ? `Dataset Meta CAPI vinculado: ${data.datasetId}`
+        : 'Solicitud procesada en Zernio.';
+      await checkMetaCapiStatus();
+    } catch (err: any) {
+      capiError = err?.message || 'Error de red vinculando Dataset Meta CAPI.';
+      statusCapi = 'error';
+    }
+  }
 
   function getLastSync(key: string): Date | null {
     if (typeof localStorage === 'undefined') return null;
@@ -270,6 +356,106 @@
             Iniciar Depuración en n8n
           {/if}
         </button>
+      </div>
+    </div>
+
+    <!-- TARJETA ATAIR CONNECT · META CAPI & PLANTILLAS -->
+    <div class="tool-card glass tool-card-wide">
+      <div class="tool-header">
+        <div class="tool-icon-wrap" style="background: linear-gradient(135deg, #10b981, #0ea5e9);">
+          <svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 0 1 3 19.875v-6.75ZM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V8.625ZM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 0 1-1.125-1.125V4.125Z" />
+          </svg>
+        </div>
+        <div>
+          <h2>ATAIR Connect · Meta CAPI &amp; Plantillas</h2>
+          <p>Vincula el Dataset de Meta CAPI vía Zernio y revisa en vivo las plantillas reales del <code>614 540 4003</code></p>
+        </div>
+      </div>
+
+      <div class="tool-body">
+        <div class="info-rows">
+          <div class="tool-info-row">
+            <span class="info-label">Modo Eva v2</span>
+            <span class="info-value" class:info-never={!capiAutonomyMode}>{capiAutonomyMode || 'Sin consultar'}</span>
+          </div>
+          <div class="tool-info-row">
+            <span class="info-label">Meta CAPI Dataset ID</span>
+            <span class="info-value" style={capiDatasetId || capiStoredDatasetId ? 'color: #34d399; font-weight: 700;' : ''}>
+              {#if capiDatasetId}
+                Conectado ({capiDatasetId})
+              {:else if capiStoredDatasetId}
+                Guardado ({capiStoredDatasetId})
+              {:else}
+                Sin vincular
+              {/if}
+            </span>
+          </div>
+          {#if capiTelemetry}
+            <div class="tool-info-row">
+              <span class="info-label">Telemetría ({capiWeekKey})</span>
+              <span class="info-value">
+                Turnos: {capiTelemetry.turnsTotal || 0} · Citas: {capiTelemetry.appointmentsRequested || 0} · CAPI: {(capiTelemetry.capiLeadSubmitted || 0) + (capiTelemetry.capiQualifiedLead || 0)}
+              </span>
+            </div>
+          {/if}
+        </div>
+
+        {#if capiMessage}
+          <div class="tool-alert success">✅ {capiMessage}</div>
+        {/if}
+        {#if capiError}
+          <div class="tool-alert error">❌ {capiError}</div>
+        {/if}
+        {#if capiDatasetError}
+          <div class="tool-alert error">Dataset: {capiDatasetError}</div>
+        {/if}
+        {#if capiTemplatesError}
+          <div class="tool-alert error">Plantillas: {capiTemplatesError}</div>
+        {/if}
+
+        {#if capiTemplates.length > 0}
+          <div class="templates-list">
+            <div class="templates-title">Plantillas en vivo (614 540 4003)</div>
+            {#each capiTemplates as tpl}
+              <div class="template-row">
+                <span class="tpl-name">{tpl.name}</span>
+                <span class="tpl-meta">{tpl.language || 'N/D'}{tpl.category ? ` · ${tpl.category}` : ''}</span>
+                <span class="tpl-badge" class:tpl-approved={tpl.status === 'APPROVED'} class:tpl-pending={tpl.status === 'PENDING'}>{tpl.status}</span>
+              </div>
+            {/each}
+          </div>
+        {:else if statusCapi === 'success' && !capiTemplatesError}
+          <div class="warning-banner">No hay plantillas registradas aún en la cuenta 614 540 4003 de Zernio.</div>
+        {/if}
+
+        <div class="capi-actions-row">
+          <button
+            class="btn-tool btn-capi-status"
+            on:click={checkMetaCapiStatus}
+            disabled={statusCapi === 'loading' || statusCapi === 'provisioning'}
+          >
+            {#if statusCapi === 'loading'}
+              <span class="btn-spinner"></span>
+              Consultando...
+            {:else}
+              Consultar Estado y Plantillas
+            {/if}
+          </button>
+
+          <button
+            class="btn-tool btn-capi-provision"
+            on:click={provisionMetaCapiDataset}
+            disabled={statusCapi === 'loading' || statusCapi === 'provisioning'}
+          >
+            {#if statusCapi === 'provisioning'}
+              <span class="btn-spinner"></span>
+              Vinculando...
+            {:else}
+              Vincular / Activar Meta CAPI Dataset
+            {/if}
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -541,6 +727,102 @@
   .btn-cl:hover:not(:disabled) {
     transform: translateY(-2px);
     box-shadow: 0 6px 20px rgba(245, 158, 11, 0.5);
+  }
+
+  .tool-card-wide {
+    grid-column: 1 / -1;
+  }
+
+  .capi-actions-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  @media (min-width: 768px) {
+    .capi-actions-row {
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+
+  .btn-capi-status {
+    background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
+    box-shadow: 0 4px 14px rgba(14, 165, 233, 0.3);
+  }
+
+  .btn-capi-provision {
+    background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+    box-shadow: 0 4px 14px rgba(16, 185, 129, 0.3);
+  }
+
+  .btn-capi-status:hover:not(:disabled),
+  .btn-capi-provision:hover:not(:disabled) {
+    transform: translateY(-2px);
+  }
+
+  .templates-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 0.75rem 0.9rem;
+    background: rgba(15, 23, 42, 0.45);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 0.5rem;
+  }
+
+  .templates-title {
+    font-size: 0.76rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: #94a3b8;
+    margin-bottom: 0.15rem;
+  }
+
+  .template-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    font-size: 0.82rem;
+    padding: 0.3rem 0;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  }
+
+  .template-row:last-child {
+    border-bottom: none;
+  }
+
+  .tpl-name {
+    color: #f1f5f9;
+    font-weight: 600;
+    flex: 1;
+    min-width: 160px;
+  }
+
+  .tpl-meta {
+    color: #94a3b8;
+    font-size: 0.76rem;
+  }
+
+  .tpl-badge {
+    font-size: 0.7rem;
+    font-weight: 700;
+    padding: 0.15rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.2);
+    color: #cbd5e1;
+  }
+
+  .tpl-badge.tpl-approved {
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+
+  .tpl-badge.tpl-pending {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
   }
 
   .btn-tool:disabled {

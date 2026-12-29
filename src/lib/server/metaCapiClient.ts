@@ -23,6 +23,21 @@ export interface ZernioDatasetResult {
 	error?: string;
 }
 
+export interface ZernioTemplateItem {
+	name: string;
+	status: string;
+	category?: string;
+	language?: string;
+}
+
+export interface ZernioTemplatesResult {
+	ok: boolean;
+	status: number;
+	templates: ZernioTemplateItem[];
+	raw: Record<string, any>;
+	error?: string;
+}
+
 function getZernioConfig() {
 	const apiKey = env.ZERNIO_API_KEY?.trim() || '';
 	const accountId = env.ZERNIO_ACCOUNT_ID?.trim() || '';
@@ -190,6 +205,170 @@ export async function provisionZernioWhatsAppDataset(
 			status: 0,
 			raw: {},
 			error: err instanceof Error ? err.message : 'Network error provisioning dataset'
+		};
+	}
+}
+
+/**
+ * Consulta el Dataset ID de Meta CAPI actualmente almacenado en Zernio para la cuenta WhatsApp
+ * (`GET /v1/whatsapp/dataset?accountId=...`). No crea ni modifica recursos en Meta.
+ */
+export async function getZernioWhatsAppDataset(
+	fetchImpl: typeof fetch = fetch
+): Promise<ZernioDatasetResult> {
+	const cfg = getZernioConfig();
+	if (!cfg.apiKey || !cfg.accountId) {
+		return {
+			ok: false,
+			status: 503,
+			raw: {},
+			error: 'Missing Zernio API credentials'
+		};
+	}
+
+	try {
+		const res = await fetchImpl(
+			`${cfg.baseUrl}/whatsapp/dataset?accountId=${encodeURIComponent(cfg.accountId)}`,
+			{
+				method: 'GET',
+				headers: {
+					Authorization: `Bearer ${cfg.apiKey}`
+				},
+				signal: AbortSignal.timeout(8_000)
+			}
+		);
+
+		let data: Record<string, any> = {};
+		try {
+			data = (await res.json()) as Record<string, any>;
+		} catch {
+			data = {};
+		}
+
+		const rawId =
+			data?.datasetId ??
+			data?.metaCapiDatasetId ??
+			data?.dataset?.id ??
+			data?.data?.datasetId ??
+			null;
+		const datasetId = rawId ? String(rawId).trim() || undefined : undefined;
+
+		if (!res.ok) {
+			const errorMsg =
+				data?.error?.message ||
+				data?.message ||
+				(typeof data?.error === 'string' ? data.error : res.statusText);
+			return {
+				ok: false,
+				status: res.status,
+				datasetId,
+				raw: data,
+				error: `Zernio Dataset GET (${res.status}): ${errorMsg}`
+			};
+		}
+
+		return {
+			ok: true,
+			status: res.status,
+			datasetId,
+			raw: data
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			status: 0,
+			raw: {},
+			error: err instanceof Error ? err.message : 'Network error reading dataset'
+		};
+	}
+}
+
+/**
+ * Lista en vivo las plantillas de WhatsApp de la cuenta conectada en Zernio
+ * (`GET /v1/whatsapp/templates?accountId=...`).
+ */
+export async function listZernioWhatsAppTemplates(
+	fetchImpl: typeof fetch = fetch
+): Promise<ZernioTemplatesResult> {
+	const cfg = getZernioConfig();
+	if (!cfg.apiKey || !cfg.accountId) {
+		return {
+			ok: false,
+			status: 503,
+			templates: [],
+			raw: {},
+			error: 'Missing Zernio API credentials'
+		};
+	}
+
+	try {
+		const res = await fetchImpl(
+			`${cfg.baseUrl}/whatsapp/templates?accountId=${encodeURIComponent(cfg.accountId)}`,
+			{
+				method: 'GET',
+				headers: {
+					Authorization: `Bearer ${cfg.apiKey}`
+				},
+				signal: AbortSignal.timeout(8_000)
+			}
+		);
+
+		let data: Record<string, any> = {};
+		try {
+			data = (await res.json()) as Record<string, any>;
+		} catch {
+			data = {};
+		}
+
+		if (!res.ok) {
+			const errorMsg =
+				data?.error?.message ||
+				data?.message ||
+				(typeof data?.error === 'string' ? data.error : res.statusText);
+			return {
+				ok: false,
+				status: res.status,
+				templates: [],
+				raw: data,
+				error: `Zernio Templates (${res.status}): ${errorMsg}`
+			};
+		}
+
+		const rawList = Array.isArray(data?.templates)
+			? data.templates
+			: Array.isArray(data?.data)
+				? data.data
+				: Array.isArray(data)
+					? data
+					: [];
+
+		const templates: ZernioTemplateItem[] = rawList
+			.filter((item: any) => item && typeof item === 'object' && item.name)
+			.map((item: any) => ({
+				name: String(item.name).trim(),
+				status: String(item.status || 'UNKNOWN').trim().toUpperCase(),
+				category: item.category ? String(item.category).trim().toUpperCase() : undefined,
+				language:
+					typeof item.language === 'string'
+						? item.language.trim()
+						: item.language?.code
+							? String(item.language.code).trim()
+							: undefined
+			}));
+
+		return {
+			ok: true,
+			status: res.status,
+			templates,
+			raw: data
+		};
+	} catch (err) {
+		return {
+			ok: false,
+			status: 0,
+			templates: [],
+			raw: {},
+			error: err instanceof Error ? err.message : 'Network error reading templates'
 		};
 	}
 }

@@ -11,6 +11,8 @@ import {
 	type MetaCapiEventName
 } from '$lib/server/metaCapiCore';
 import {
+	getZernioWhatsAppDataset,
+	listZernioWhatsAppTemplates,
 	provisionZernioWhatsAppDataset,
 	sendZernioWhatsAppConversion
 } from '$lib/server/metaCapiClient';
@@ -44,6 +46,34 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const action = String(body.action || '').trim();
 	const nowMs = Date.now();
+
+	if (action === 'status') {
+		const weekKey = getIsoWeekKey(nowMs);
+		const [datasetRes, templatesRes, storedCapiSnap, runtimeSnap, telemetrySnap] =
+			await Promise.all([
+				getZernioWhatsAppDataset(),
+				listZernioWhatsAppTemplates(),
+				admin.db.collection('system_config').doc('meta_capi').get(),
+				admin.db.collection('system_config').doc('eva_runtime').get(),
+				admin.db.collection('system_config').doc(`eva_telemetry_${weekKey}`).get()
+			]);
+
+		const storedCapi = storedCapiSnap.exists ? (storedCapiSnap.data() || {}) : {};
+		const runtime = runtimeSnap.exists ? (runtimeSnap.data() || {}) : {};
+		const telemetry = telemetrySnap.exists ? (telemetrySnap.data() || {}) : {};
+
+		return json({
+			ok: true,
+			datasetId: datasetRes.datasetId ?? null,
+			storedDatasetId: storedCapi.metaCapiDatasetId ?? null,
+			datasetError: datasetRes.error ?? null,
+			templates: templatesRes.templates,
+			templatesError: templatesRes.error ?? null,
+			autonomyMode: String(runtime.autonomyMode || 'manual'),
+			weekKey,
+			telemetry
+		});
+	}
 
 	if (action === 'provision_dataset') {
 		const res = await provisionZernioWhatsAppDataset();
