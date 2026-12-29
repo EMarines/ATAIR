@@ -865,7 +865,13 @@
           }
           await loadTodos();
       } else {
-          alert('Error al actualizar estado: ' + result.error);
+          const errStr = String(result.error || '').toLowerCase();
+          if (errStr.includes('not-found') || errStr.includes('no document to update')) {
+              todos = todos.filter(t => t.id !== todoToUpdate.id);
+              await loadTodos();
+          } else {
+              alert('Error al actualizar estado: ' + result.error);
+          }
       }
   }
 
@@ -899,8 +905,43 @@
   }
 
   let activeActions = new Map<string, boolean>();
+  let hoverTooltip: {
+      visible: boolean;
+      x: number;
+      y: number;
+      placement: 'top' | 'bottom';
+      title: string;
+      notes: string;
+      dateLabel: string;
+  } = { visible: false, x: 0, y: 0, placement: 'top', title: '', notes: '', dateLabel: '' };
+
+  function showHoverTooltip(e: MouseEvent, item: Todo) {
+      if (typeof window === 'undefined') return;
+      const target = e.currentTarget as HTMLElement | null;
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      const x = Math.min(Math.max(16, rect.left), Math.max(16, window.innerWidth - 400));
+      const placement: 'top' | 'bottom' = rect.top > 180 ? 'top' : 'bottom';
+      const y = placement === 'top' ? rect.top - 10 : rect.bottom + 10;
+      hoverTooltip = {
+          visible: true,
+          x,
+          y,
+          placement,
+          title: item.task || '',
+          notes: item.notes || '',
+          dateLabel: formatDateTime(item)
+      };
+  }
+
+  function hideHoverTooltip() {
+      if (hoverTooltip.visible) {
+          hoverTooltip = { ...hoverTooltip, visible: false };
+      }
+  }
 
   function toggleActions(todoId: string) {
+      hideHoverTooltip();
       const target = todos.find(t => t.id === todoId);
       if (target && (target.source === 'atair_copiloto' || target.type === 'ATAIR Copiloto')) {
           expandedCopilotoId = expandedCopilotoId === todoId ? null : todoId;
@@ -1666,7 +1707,13 @@
 
                       <!-- Fecha y Hora -->
                       <td class="td-datetime">
-                        <div class="datetime-pill" class:is-overdue-pill={isOverdue(Number(currentTodo.endTask))}>
+                        <!-- svelte-ignore a11y-no-static-element-interactions -->
+                        <div
+                          class="datetime-pill"
+                          class:is-overdue-pill={isOverdue(Number(currentTodo.endTask))}
+                          on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                          on:mouseleave={hideHoverTooltip}
+                        >
                           {#if isOverdue(Number(currentTodo.endTask))}
                             <i class="fa-solid fa-triangle-exclamation text-rose-500"></i>
                           {:else}
@@ -1707,7 +1754,12 @@
                               Atrasada
                             </span>
                           {/if}
-                          <div class="task-title-text">
+                          <!-- svelte-ignore a11y-no-static-element-interactions -->
+                          <div
+                            class="task-title-text"
+                            on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                            on:mouseleave={hideHoverTooltip}
+                          >
                             {currentTodo.task}
                           </div>
                         </div>
@@ -1716,7 +1768,12 @@
                       <!-- Notas -->
                       <td class="td-notes" class:empty-notes={!currentTodo.notes}>
                         {#if currentTodo.notes}
-                          <span class="notes-badge" title={currentTodo.notes}>
+                          <!-- svelte-ignore a11y-no-static-element-interactions -->
+                          <span
+                            class="notes-badge"
+                            on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                            on:mouseleave={hideHoverTooltip}
+                          >
                             <i class="fa-regular fa-comment-dots notes-icon"></i>
                             <span>{currentTodo.notes}</span>
                           </span>
@@ -1837,7 +1894,12 @@
 
                           <!-- Fecha y Hora -->
                           <td class="td-datetime">
-                            <div class="datetime-pill">
+                            <!-- svelte-ignore a11y-no-static-element-interactions -->
+                            <div
+                              class="datetime-pill"
+                              on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                              on:mouseleave={hideHoverTooltip}
+                            >
                               <i class="fa-regular fa-clock"></i>
                               <span>{formatDateTime(currentTodo)}</span>
                             </div>
@@ -1864,7 +1926,12 @@
                                   <i class="fa-solid fa-arrows-rotate"></i> {getRecurrenceLabel(currentTodo.recurrence)}
                                 </span>
                               {/if}
-                              <div class="task-title-text completed-text">
+                              <!-- svelte-ignore a11y-no-static-element-interactions -->
+                              <div
+                                class="task-title-text completed-text"
+                                on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                                on:mouseleave={hideHoverTooltip}
+                              >
                                 {currentTodo.task}
                               </div>
                             </div>
@@ -1873,7 +1940,12 @@
                           <!-- Notas -->
                           <td class="td-notes" class:empty-notes={!currentTodo.notes}>
                             {#if currentTodo.notes}
-                              <span class="notes-badge" title={currentTodo.notes}>
+                              <!-- svelte-ignore a11y-no-static-element-interactions -->
+                              <span
+                                class="notes-badge"
+                                on:mouseenter={(e) => showHoverTooltip(e, currentTodo)}
+                                on:mouseleave={hideHoverTooltip}
+                              >
                                 <i class="fa-regular fa-comment-dots notes-icon"></i>
                                 <span>{currentTodo.notes}</span>
                               </span>
@@ -1928,6 +2000,23 @@
 
   </div>
 </div>
+
+{#if hoverTooltip.visible}
+  <div
+    class="agenda-hover-tooltip"
+    class:place-top={hoverTooltip.placement === 'top'}
+    style="left: {hoverTooltip.x}px; top: {hoverTooltip.y}px;"
+    role="tooltip"
+  >
+    {#if hoverTooltip.dateLabel}
+      <div class="tooltip-date">{hoverTooltip.dateLabel}</div>
+    {/if}
+    <div class="tooltip-title">{hoverTooltip.title}</div>
+    {#if hoverTooltip.notes}
+      <div class="tooltip-notes">{hoverTooltip.notes}</div>
+    {/if}
+  </div>
+{/if}
 
 <style>
   /* ===== CONTENEDOR GENERAL ===== */
@@ -3977,5 +4066,52 @@
   :global([data-theme="dark"]) .scope-toggle-btn.active {
     background: rgba(16, 185, 129, 0.22);
     color: #34d399;
+  }
+
+  .agenda-hover-tooltip {
+    position: fixed;
+    z-index: 9999;
+    pointer-events: none;
+    max-width: 380px;
+    width: max-content;
+    padding: 0.7rem 0.9rem;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    font-size: 0.82rem;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .agenda-hover-tooltip.place-top {
+    transform: translateY(-100%);
+  }
+
+  .tooltip-date {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: #38bdf8;
+    margin-bottom: 0.25rem;
+  }
+
+  .tooltip-title {
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  .tooltip-notes {
+    margin-top: 0.35rem;
+    padding-top: 0.35rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.25);
+    font-size: 0.78rem;
+    color: #cbd5e1;
+  }
+
+  :global([data-theme="dark"]) .agenda-hover-tooltip {
+    background: #1e293b;
+    border-color: rgba(212, 175, 55, 0.4);
   }
 </style>
