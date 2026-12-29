@@ -3,7 +3,7 @@ import { env } from '$env/dynamic/private';
 export interface PushoverNotificationPayload {
 	title: string;
 	message: string;
-	priority: 0 | 1 | 2;
+	priority: -1 | 0 | 1 | 2;
 	url?: string;
 	urlTitle?: string;
 	sound?: string;

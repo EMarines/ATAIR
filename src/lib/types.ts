@@ -77,6 +77,15 @@ export interface Contact {
     lastQualifiedAtMs?: number;
     lastIntent?: string;
   };
+  behavioralAlerts?: {
+    viewsByProperty?: Record<
+      string,
+      { count: number; firstViewedAtMs: number; lastViewedAtMs: number }
+    >;
+    lastAlertAtMs?: number;
+    lastAlertPropertyId?: string;
+    lastAlertReason?: 'reopen' | 'dormant_revival' | 'reopen_and_dormant';
+  };
 }
 
 export interface PropertyFB {
