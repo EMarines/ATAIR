@@ -54,7 +54,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || res.status === 403) {
-        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com o cla-ve@hotmail.com) para consultar ATAIR Connect.';
+        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com, emarines@live.com.mx o cla-ve@hotmail.com) para consultar ATAIR Connect.';
         statusCapi = 'error';
         return;
       }
@@ -91,7 +91,7 @@
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 401 || res.status === 403) {
-        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com o cla-ve@hotmail.com) para activar Meta CAPI.';
+        capiError = 'Inicia sesión con tu cuenta admin (matchhomebr@gmail.com, emarines@live.com.mx o cla-ve@hotmail.com) para activar Meta CAPI.';
         statusCapi = 'error';
         return;
       }
