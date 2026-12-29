@@ -86,6 +86,15 @@ export interface Contact {
     lastAlertPropertyId?: string;
     lastAlertReason?: 'reopen' | 'dormant_revival' | 'reopen_and_dormant';
   };
+  metaCapi?: {
+    lastAdEntryMs?: number;
+    leadSubmittedAtMs?: number;
+    qualifiedLeadAtMs?: number;
+    lastEventId?: string;
+    lastEventName?: 'LeadSubmitted' | 'QualifiedLead';
+    lastDispatchedAtMs?: number;
+    lastError?: string | null;
+  };
 }
 
 export interface PropertyFB {

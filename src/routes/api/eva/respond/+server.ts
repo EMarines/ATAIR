@@ -42,6 +42,8 @@ import {
 	composeEvaV2ReplyWithGemini,
 	loadAudioClipsForGemini
 } from '$lib/server/evaV2Brain';
+import { evaluateMetaCapiTriggers } from '$lib/server/metaCapiCore';
+import { sendZernioWhatsAppConversion } from '$lib/server/metaCapiClient';
 
 async function resolveGroundedProperty(
 	db: Firestore,
@@ -714,6 +716,17 @@ export const POST: RequestHandler = async ({ request }) => {
 					urlTitle: 'Abrir contacto en ATAIR'
 				};
 
+		// 12b. Evaluar eventos Meta CAPI (`ctwa_clid`: LeadSubmitted / QualifiedLead, nunca Schedule)
+		const capiEval = evaluateMetaCapiTriggers({
+			contactId,
+			contact: profileMerge.mergedContact,
+			promotedToBadge: profileMerge.promotedToBadge,
+			handoffReason: handoff.triggered ? handoff.reason : undefined,
+			changedFields: profileMerge.changedFields,
+			nowMs
+		});
+		const capiCandidateEvents = capiEval.eventsToSend.map((e) => e.eventName);
+
 		const telemetryCounters: Record<string, number> = {
 			turnsTotal: 1,
 			...(audioClips.length > 0 ? { audioProcessed: 1 } : {}),
@@ -759,7 +772,8 @@ export const POST: RequestHandler = async ({ request }) => {
 							inventoryStrategy: searchResult.strategy,
 							proposedContactPatch: profileMerge.contactPatch,
 							changedFields: profileMerge.changedFields,
-							promotedToStage: profileMerge.promotedToStage ?? null
+							promotedToStage: profileMerge.promotedToStage ?? null,
+							capiCandidateEvents
 						})
 					}),
 				...(handoff.triggered
@@ -786,6 +800,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				hiddenSynergyIds: searchResult.hiddenSynergyIds,
 				proposedContactPatch: profileMerge.contactPatch,
 				promotedToStage: profileMerge.promotedToStage ?? null,
+				capiCandidateEvents,
 				handoff,
 				pushover: { shouldNotify: true, ...pushoverPayload }
 			});
@@ -832,6 +847,81 @@ export const POST: RequestHandler = async ({ request }) => {
 		if (searchResult.recommendedPublicIds.length > 0) {
 			contactUpdates.sendedProperties = FieldValue.arrayUnion(...searchResult.recommendedPublicIds);
 		}
+
+		const capiDispatchPromise =
+			capiEval.eligible && capiEval.eventsToSend.length > 0
+				? Promise.allSettled(
+						capiEval.eventsToSend.map(async (ev) => {
+							const convRes = await sendZernioWhatsAppConversion({
+								eventName: ev.eventName,
+								eventId: ev.eventId,
+								conversationId:
+									sendRes.conversationId ||
+									lockResult.conversationId ||
+									(freshContact.waConversationId as string | undefined) ||
+									null,
+								phone: contactPhone
+							});
+							const evNowMs = Date.now();
+							const metaCapiPatch: Record<string, unknown> = {
+								lastAdEntryMs: capiEval.adEntryMs,
+								lastEventId: ev.eventId,
+								lastEventName: ev.eventName,
+								lastDispatchedAtMs: evNowMs,
+								lastError: convRes.ok ? null : convRes.error || 'unknown_error'
+							};
+							if (convRes.ok && ev.eventName === 'LeadSubmitted') {
+								metaCapiPatch.leadSubmittedAtMs = evNowMs;
+							}
+							if (convRes.ok && ev.eventName === 'QualifiedLead') {
+								metaCapiPatch.qualifiedLeadAtMs = evNowMs;
+							}
+							await Promise.allSettled([
+								admin.db
+									.collection('contacts')
+									.doc(contactId)
+									.set({ metaCapi: metaCapiPatch }, { merge: true }),
+								admin.db
+									.collection('contacts')
+									.doc(contactId)
+									.collection('binnacles')
+									.doc(`meta_capi_${ev.eventName}_${evNowMs}`)
+									.set({
+										date: evNowMs,
+										createdAt: evNowMs,
+										timestamp: evNowMs,
+										to: contactId,
+										action: `meta_capi_${ev.eventName}`,
+										comment: convRes.ok
+											? `Evento Meta CAPI enviado (${ev.eventName}) — ${ev.triggerReason}`
+											: `Error enviando Meta CAPI (${ev.eventName}): ${convRes.error}`,
+										actorType: 'system',
+										actorId: 'meta_capi_zernio',
+										auditStatus: convRes.ok ? 'ok' : 'needs_review',
+										evidence: JSON.stringify({
+											eventName: ev.eventName,
+											eventId: ev.eventId,
+											triggerReason: ev.triggerReason,
+											adEntryMs: capiEval.adEntryMs,
+											status: convRes.status,
+											eventsReceived: convRes.eventsReceived,
+											eventsFailed: convRes.eventsFailed,
+											error: convRes.error ?? null
+										})
+									}),
+								incrementEvaTelemetry(
+									admin.db,
+									evNowMs,
+									convRes.ok
+										? ev.eventName === 'LeadSubmitted'
+											? { capiLeadSubmitted: 1 }
+											: { capiQualifiedLead: 1 }
+										: { capiErrors: 1 }
+								)
+							]);
+						})
+					)
+				: Promise.resolve();
 
 		await Promise.allSettled([
 			admin.db.collection('contacts').doc(contactId).set(contactUpdates, { merge: true }),
@@ -885,6 +975,7 @@ export const POST: RequestHandler = async ({ request }) => {
 						inventoryStrategy: searchResult.strategy,
 						updatedFields: profileMerge.changedFields,
 						promotedToStage: profileMerge.promotedToStage ?? null,
+						capiCandidateEvents,
 						wamid: sendRes.wamid ?? null,
 						paymentWarning: grounding.paymentWarning ?? null
 					})
@@ -894,6 +985,7 @@ export const POST: RequestHandler = async ({ request }) => {
 				sentAutonomous: 1,
 				...(profileMerge.changedFields.length > 0 ? { profileUpdates: 1 } : {})
 			}),
+			capiDispatchPromise,
 			sendPushoverAlert(pushoverPayload)
 		]);
 
@@ -910,6 +1002,7 @@ export const POST: RequestHandler = async ({ request }) => {
 			hiddenSynergyIds: searchResult.hiddenSynergyIds,
 			updatedFields: profileMerge.changedFields,
 			promotedToStage: profileMerge.promotedToStage ?? null,
+			capiEvents: capiCandidateEvents,
 			handoff,
 			pushover: { shouldNotify: true, ...pushoverPayload }
 		});
