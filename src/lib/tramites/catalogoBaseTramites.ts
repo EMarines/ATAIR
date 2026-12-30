@@ -4,8 +4,10 @@ import type {
 	ConfiguracionMaestraTramites,
 	DatoMaestro,
 	DocumentoMaestro,
+	FasePasoTramite,
 	PasoMaestro,
-	QuienCubreCosto
+	QuienCubreCosto,
+	RolInterviniente
 } from './tramiteTypes';
 
 export const BASE_SEED_TIMESTAMP = 1700000000000;
@@ -31,7 +33,31 @@ export const LABELS_CONDICIONES: Record<CondicionRegla, string> = {
 	clausulas_masc: 'Con Cláusulas MASC (Sala PACTUM)',
 	renta_fiador: 'Arrendamiento con Fiador con Propiedad',
 	renta_poliza: 'Arrendamiento con Póliza Jurídica',
-	renta_comercial_o_venta: 'Compraventa, Persona Moral o Arrendamiento Comercial'
+	renta_comercial_o_venta: 'Compraventa, Persona Moral o Arrendamiento Comercial',
+	sucesion_juzgado: 'Sucesión con Expediente en Juzgado',
+	apeo_deslinde: 'Apeo y Deslinde / Rectificación de Medidas en RPP',
+	gestoria_fijo: 'Gestoría con Honorario Fijo (sin % comisión)'
+};
+
+export const LABELS_ROL_INTERVINIENTE: Record<RolInterviniente, string> = {
+	comprador: 'Comprador / Arrendatario',
+	conyuge: 'Cónyuge / Coacreditado',
+	vendedor: 'Vendedor / Arrendador',
+	coheredero: 'Coheredero',
+	albacea: 'Albacea',
+	notaria: 'Notaría Pública',
+	valuador: 'Perito Valuador',
+	tramitador_infonavit: 'Tramitador Infonavit',
+	broker: 'Broker Hipotecario',
+	abogado: 'Abogado',
+	otro: 'Otro Tercero'
+};
+
+export const LABELS_FASE_PASO: Record<FasePasoTramite, string> = {
+	integracion: '1. Integración de Expediente',
+	regularizacion: '2. Regularización / Juzgado / RPP',
+	credito_avaluo: '3. Crédito, Avalúo y Dictamen',
+	notaria_cierre: '4. Notaría, Firma y Entrega'
 };
 
 export const LABELS_QUIEN_CUBRE: Record<QuienCubreCosto, string> = {
@@ -120,6 +146,7 @@ export const DOCUMENTOS_BASE: DocumentoMaestro[] = [
 		aplicaA: [...TODAS_MODALIDADES, 'inst_banco', 'inst_infonavit'],
 		condicion: 'siempre',
 		activo: true,
+		vigenciaMaxDias: 90,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
@@ -557,6 +584,7 @@ export const DOCUMENTOS_BASE: DocumentoMaestro[] = [
 		aplicaA: [...MODALIDADES_VENTA, 'inst_catastro_ddue', 'inst_notaria'],
 		condicion: 'siempre',
 		activo: true,
+		requiereAnioEnCurso: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
@@ -572,6 +600,7 @@ export const DOCUMENTOS_BASE: DocumentoMaestro[] = [
 		aplicaA: [...MODALIDADES_VENTA, 'inst_notaria'],
 		condicion: 'siempre',
 		activo: true,
+		vigenciaMaxDias: 90,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
@@ -587,6 +616,7 @@ export const DOCUMENTOS_BASE: DocumentoMaestro[] = [
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
+		vigenciaMaxDias: 90,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
@@ -648,6 +678,82 @@ export const DOCUMENTOS_BASE: DocumentoMaestro[] = [
 		obligatorio: true,
 		aplicaA: [...MODALIDADES_VENTA, 'inst_infonavit', 'inst_banco', 'inst_fovissste'],
 		condicion: 'siempre',
+		activo: true,
+		vigenciaMaxDias: 180,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'DOC_INM_CEDULA_CATASTRAL',
+		titulo: 'Cédula Catastral Municipal Oficial',
+		descripcion: 'Constancia emitida por la Subdirección de Catastro de Chihuahua con superficies y valor catastral.',
+		obligatorioPara: 'Avalúo Infonavit, traslado de dominio y dictamen notarial',
+		dependencia: 'Catastro Municipal Chihuahua',
+		parte: 'inmueble',
+		costoEstimado: 450,
+		pagadoPor: 'vendedor',
+		obligatorio: true,
+		aplicaA: [...MODALIDADES_VENTA, 'inst_catastro_ddue', 'inst_infonavit'],
+		condicion: 'siempre',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'DOC_INM_PLANO_CATASTRAL',
+		titulo: 'Plano Catastral / Levantamiento Topográfico firmado por Perito',
+		descripcion: 'Plano con medidas físicas reales y firma de perito autorizado para rectificación de superficie.',
+		obligatorioPara: 'Apeo y Deslinde judicial y validación de medidas reales',
+		dependencia: 'Perito / Catastro / Juzgado',
+		parte: 'inmueble',
+		costoEstimado: 4500,
+		pagadoPor: 'ambos',
+		obligatorio: true,
+		aplicaA: [...MODALIDADES_VENTA, 'inst_catastro_ddue', 'inst_juzgado'],
+		condicion: 'apeo_deslinde',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'DOC_INM_APEO_DESLINDE',
+		titulo: 'Demanda, Auto Admisorio, Resolución de Apeo y Deslinde y Boleta RPP Rectificada',
+		descripcion: 'Expediente completo de jurisdicción voluntaria de apeo y deslinde hasta boleta registral corregida.',
+		obligatorioPara: 'Rectificar superficie registral ante RPPyC y destrabar avalúo bancario',
+		dependencia: 'Juzgado Civil / RPPyC',
+		parte: 'inmueble',
+		costoEstimado: 15000,
+		pagadoPor: 'ambos',
+		obligatorio: true,
+		aplicaA: [...MODALIDADES_VENTA, 'inst_juzgado', 'inst_rpp'],
+		condicion: 'apeo_deslinde',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'DOC_VEND_EXPEDIENTE_JUZGADO',
+		titulo: 'Oficio de Remisión / Constancia de Expediente Sucesorio de Juzgado a Notaría',
+		descripcion: 'Acredita localización y entrega física del expediente sucesorio en Juzgado hacia la Notaría asignada.',
+		obligatorioPara: 'Destrabar adjudicación y escritura simultánea en Notaría',
+		dependencia: 'Juzgado Civil / Notaría',
+		parte: 'vendedor',
+		costoEstimado: 0,
+		pagadoPor: 'vendedor',
+		obligatorio: true,
+		aplicaA: [...MODALIDADES_VENTA, 'inst_juzgado', 'inst_notaria'],
+		condicion: 'sucesion_juzgado',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'DOC_INM_CONTRATO_GESTORIA',
+		titulo: 'Convenio de Gestoría Notarial e Hipotecaria con Honorario Fijo',
+		descripcion: 'Acuerdo de honorarios fijos de gestoría (sin comisión porcentual) y deslinde de tiempos institucionales.',
+		obligatorioPara: 'Respaldo comercial de honorario fijo y alcance de gestoría',
+		dependencia: 'Match Home',
+		parte: 'inmueble',
+		costoEstimado: 0,
+		pagadoPor: 'inmobiliaria',
+		obligatorio: true,
+		aplicaA: TODAS_MODALIDADES,
+		condicion: 'gestoria_fijo',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
@@ -939,7 +1045,7 @@ export const DATOS_BASE: DatoMaestro[] = [
 ];
 
 export const PASOS_BASE: PasoMaestro[] = [
-	// FASE 1: RECABACIÓN POR CADA PARTE
+	// FASE 1: INTEGRACIÓN DE EXPEDIENTE
 	{
 		id: 'PASO_RECABAR_VENDEDOR',
 		orden: 1,
@@ -948,6 +1054,9 @@ export const PASOS_BASE: PasoMaestro[] = [
 		responsable: 'Match Home / Parte Vendedora',
 		parteRelacionada: 'vendedor',
 		duracionEstimadaDias: 3,
+		fase: 'integracion',
+		tipoDias: 'naturales',
+		dependsOn: [],
 		aplicaA: TODAS_MODALIDADES,
 		condicion: 'siempre',
 		activo: true,
@@ -961,6 +1070,9 @@ export const PASOS_BASE: PasoMaestro[] = [
 		responsable: 'Match Home / Parte Compradora',
 		parteRelacionada: 'comprador',
 		duracionEstimadaDias: 3,
+		fase: 'integracion',
+		tipoDias: 'naturales',
+		dependsOn: [],
 		aplicaA: TODAS_MODALIDADES,
 		condicion: 'siempre',
 		activo: true,
@@ -974,6 +1086,9 @@ export const PASOS_BASE: PasoMaestro[] = [
 		responsable: 'Match Home / Parte Compradora',
 		parteRelacionada: 'comprador',
 		duracionEstimadaDias: 2,
+		fase: 'integracion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_COMPRADOR'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'comprador_requiere_conyuge',
 		activo: true,
@@ -983,10 +1098,13 @@ export const PASOS_BASE: PasoMaestro[] = [
 		id: 'PASO_RECABAR_INMUEBLE',
 		orden: 4,
 		titulo: 'Validar documentación técnica y registral del Inmueble',
-		descripcion: 'Verificar Folio Real, Clave Catastral, boleta RPP, predial, JMAS, CFE y planos.',
+		descripcion: 'Verificar Folio Real, Clave Catastral, boleta RPP, cédula, predial, JMAS, CFE y planos.',
 		responsable: 'Match Home',
 		parteRelacionada: 'inmueble',
 		duracionEstimadaDias: 2,
+		fase: 'integracion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_VENDEDOR'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
@@ -1000,13 +1118,16 @@ export const PASOS_BASE: PasoMaestro[] = [
 		responsable: 'Ambas Partes / Match Home',
 		parteRelacionada: 'general',
 		duracionEstimadaDias: 2,
+		fase: 'integracion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_COMPRADOR', 'PASO_RECABAR_VENDEDOR'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// CONDICIONALES LEGALES
+	// FASE 2: REGULARIZACIÓN / JUZGADO / RPP
 	{
 		id: 'PASO_SUCESION_HERENCIA',
 		orden: 6,
@@ -1015,47 +1136,123 @@ export const PASOS_BASE: PasoMaestro[] = [
 		responsable: 'Notaría / Juzgado',
 		parteRelacionada: 'vendedor',
 		duracionEstimadaDias: 10,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_INMUEBLE'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'sucesion_herencia',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
-		id: 'PASO_DISCREPANCIA_DOMICILIO',
+		id: 'PASO_JUZGADO_REMISION',
 		orden: 7,
-		titulo: 'Aclaración de Nomenclatura / Alineamiento DDUE o Apeo',
-		descripcion: 'Gestionar Constancia de Número Oficial o rectificación catastral/registral de superficie.',
-		responsable: 'DDUE / Perito / Juzgado',
+		titulo: 'Localización y Remisión de Expediente Sucesorio de Juzgado a Notaría',
+		descripcion: 'Seguimiento en Juzgado Civil hasta recepción física del expediente sucesorio en Notaría.',
+		responsable: 'Abogado / Juzgado / Notaría',
+		parteRelacionada: 'vendedor',
+		duracionEstimadaDias: 15,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_CONTRATO_PROMESA'],
+		aplicaA: MODALIDADES_VENTA,
+		condicion: 'sucesion_juzgado',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'PASO_DISCREPANCIA_DOMICILIO',
+		orden: 8,
+		titulo: 'Aclaración de Nomenclatura / Alineamiento DDUE',
+		descripcion: 'Gestionar Constancia de Número Oficial y alineamiento municipal.',
+		responsable: 'DDUE Municipio',
 		parteRelacionada: 'inmueble',
 		duracionEstimadaDias: 7,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_INMUEBLE'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'discrepancia_domicilio',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 	{
+		id: 'PASO_APEO_INGRESO',
+		orden: 9,
+		titulo: 'Ingreso de Demanda de Apeo y Deslinde y Auto Admisorio',
+		descripcion: 'Presentación de demanda judicial ante Oficialía de Partes hasta radicación y auto admisorio.',
+		responsable: 'Abogado Patrono / Juzgado',
+		parteRelacionada: 'inmueble',
+		duracionEstimadaDias: 20,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_INMUEBLE'],
+		aplicaA: MODALIDADES_VENTA,
+		condicion: 'apeo_deslinde',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'PASO_APEO_PERITO_COLINDANTES',
+		orden: 10,
+		titulo: 'Ratificación de Perito Valuador y Notificación a Colindantes',
+		descripcion: 'Diligencia de apeo físico, ratificación pericial y citación/notificación a vecinos colindantes.',
+		responsable: 'Perito / Juzgado / Actuario',
+		parteRelacionada: 'inmueble',
+		duracionEstimadaDias: 25,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_APEO_INGRESO'],
+		aplicaA: MODALIDADES_VENTA,
+		condicion: 'apeo_deslinde',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
+		id: 'PASO_APEO_RPP_RECTIFICADA',
+		orden: 11,
+		titulo: 'Resolución Judicial e Inscripción de Boleta RPP Rectificada',
+		descripcion: 'Obtención de sentencia/resolución firme y boleta registral corregida con superficie real.',
+		responsable: 'Juzgado / RPPyC',
+		parteRelacionada: 'inmueble',
+		duracionEstimadaDias: 15,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_APEO_PERITO_COLINDANTES'],
+		aplicaA: MODALIDADES_VENTA,
+		condicion: 'apeo_deslinde',
+		activo: true,
+		creadoEn: BASE_SEED_TIMESTAMP
+	},
+	{
 		id: 'PASO_CARTA_SALDO',
-		orden: 8,
+		orden: 12,
 		titulo: 'Solicitud de Carta Saldo y Cancelación Simultánea de Hipoteca',
 		descripcion: 'Tramitar carta saldo oficial ante el acreedor vigente y coordinar liberación en Notaría.',
 		responsable: 'Parte Vendedora / Notaría',
 		parteRelacionada: 'inmueble',
 		duracionEstimadaDias: 8,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_INMUEBLE'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'con_gravamen',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// INFONAVIT
+	// FASE 3: CRÉDITO / AVALÚO / DICTAMEN — INFONAVIT
 	{
 		id: 'PASO_INFONAVIT_TRAMITADOR',
-		orden: 9,
+		orden: 13,
 		titulo: 'Entregar expediente completo al Tramitador Oficial de INFONAVIT',
 		descripcion: 'Entrega física/digital de documentos de comprador, cónyuge, vendedor e inmueble al tramitador.',
 		responsable: 'Tramitador Infonavit',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 2,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_CONTRATO_PROMESA', 'PASO_RECABAR_INMUEBLE'],
 		aplicaA: MODALIDADES_INFONAVIT,
 		condicion: 'siempre',
 		activo: true,
@@ -1063,12 +1260,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_INFONAVIT_AVALUO',
-		orden: 10,
+		orden: 14,
 		titulo: 'Solicitud, pago y emisión de Avalúo y Dictamen Técnico INFONAVIT',
 		descripcion: 'Visita de perito valuador autorizado por Infonavit y emisión del dictamen de vivienda.',
 		responsable: 'Perito Valuador / Tramitador Infonavit',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 7,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_INFONAVIT_TRAMITADOR'],
 		aplicaA: MODALIDADES_INFONAVIT,
 		condicion: 'siempre',
 		activo: true,
@@ -1076,27 +1276,33 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_INFONAVIT_INSCRIPCION',
-		orden: 11,
+		orden: 15,
 		titulo: 'Inscripción de Crédito, Carta de Autorización y Aviso de Retención',
 		descripcion: 'Emisión de autorización definitiva y firma/sello del Aviso de Retención por la empresa.',
 		responsable: 'Tramitador Infonavit / Comprador',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 5,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_INFONAVIT_AVALUO'],
 		aplicaA: MODALIDADES_INFONAVIT,
 		condicion: 'siempre',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// BANCARIO
+	// FASE 3: BANCARIO
 	{
 		id: 'PASO_BANCO_AUTORIZACION',
-		orden: 9,
+		orden: 16,
 		titulo: 'Ingreso a Broker / Banco y Carta de Autorización Hipotecaria',
 		descripcion: 'Evaluación crediticia del comprador y emisión de carta de aprobación bancaria.',
 		responsable: 'Broker / Banco',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 6,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_CONTRATO_PROMESA'],
 		aplicaA: MODALIDADES_BANCO,
 		condicion: 'siempre',
 		activo: true,
@@ -1104,12 +1310,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_BANCO_AVALUO',
-		orden: 10,
+		orden: 17,
 		titulo: 'Solicitud, visita y emisión de Avalúo Comercial Bancario',
 		descripcion: 'Orden de avalúo con unidad autorizada del banco y validación de valor comercial.',
 		responsable: 'Perito Valuador / Banco',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 7,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_BANCO_AUTORIZACION', 'PASO_APEO_RPP_RECTIFICADA'],
 		aplicaA: MODALIDADES_BANCO,
 		condicion: 'siempre',
 		activo: true,
@@ -1117,27 +1326,33 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_BANCO_DICTAMEN',
-		orden: 11,
+		orden: 18,
 		titulo: 'Dictamen Jurídico Bancario e Instrucción Notarial',
 		descripcion: 'Revisión legal del inmueble por el banco y giro de carta de instrucción a Notaría.',
 		responsable: 'Broker / Banco',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 5,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_BANCO_AVALUO'],
 		aplicaA: MODALIDADES_BANCO,
 		condicion: 'siempre',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// FOVISSSTE
+	// FASE 3: FOVISSSTE
 	{
 		id: 'PASO_FOVISSSTE_SIF',
-		orden: 9,
+		orden: 19,
 		titulo: 'Registro en Entidad Financiera (SOFOM) FOVISSSTE y CUV',
 		descripcion: 'Alta de expediente en plataforma SIF/SIO y validación de Clave Única de Vivienda.',
 		responsable: 'SOFOM / FOVISSSTE',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 6,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_CONTRATO_PROMESA'],
 		aplicaA: ['fovissste'],
 		condicion: 'siempre',
 		activo: true,
@@ -1145,27 +1360,33 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_FOVISSSTE_AVALUO',
-		orden: 10,
+		orden: 20,
 		titulo: 'Avalúo Autorizado FOVISSSTE y Asignación de Notaría',
 		descripcion: 'Emisión de avalúo vigente y turno a notaría del padrón FOVISSSTE.',
 		responsable: 'Perito / FOVISSSTE',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 8,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_FOVISSSTE_SIF'],
 		aplicaA: ['fovissste'],
 		condicion: 'siempre',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// CONTADO
+	// FASE 3: CONTADO
 	{
 		id: 'PASO_CONTADO_PLD',
-		orden: 9,
+		orden: 21,
 		titulo: 'Validación de Origen de Recursos (PLD) y Programación SPEI',
 		descripcion: 'Verificar trazabilidad bancaria conforme a Ley Antilavado para liquidación total.',
 		responsable: 'Notaría / Parte Compradora',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 2,
+		fase: 'credito_avaluo',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_CONTRATO_PROMESA'],
 		aplicaA: ['contado'],
 		condicion: 'siempre',
 		activo: true,
@@ -1175,12 +1396,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	// ARRENDAMIENTO
 	{
 		id: 'PASO_RENTA_GARANTIA',
-		orden: 6,
+		orden: 22,
 		titulo: 'Investigación de Inquilino y Validación de Garantía (Fiador / Póliza)',
 		descripcion: 'Revisar buró, solvencia, folio real del fiador o emisión de póliza jurídica.',
 		responsable: 'Match Home',
 		parteRelacionada: 'tramite_externo',
 		duracionEstimadaDias: 3,
+		fase: 'regularizacion',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RECABAR_COMPRADOR', 'PASO_RECABAR_VENDEDOR'],
 		aplicaA: ['arrendamiento'],
 		condicion: 'siempre',
 		activo: true,
@@ -1188,12 +1412,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_RENTA_FIRMA',
-		orden: 7,
+		orden: 23,
 		titulo: 'Firma de Contrato de Arrendamiento, Pagarés y Convenio MASC',
 		descripcion: 'Suscripción formal de contrato, pagarés mensuales y convenio en Sala PACTUM si aplica.',
 		responsable: 'Ambas Partes / Match Home',
 		parteRelacionada: 'general',
 		duracionEstimadaDias: 1,
+		fase: 'notaria_cierre',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RENTA_GARANTIA'],
 		aplicaA: ['arrendamiento'],
 		condicion: 'siempre',
 		activo: true,
@@ -1201,27 +1428,39 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_RENTA_ENTREGA',
-		orden: 8,
+		orden: 24,
 		titulo: 'Entrega de Llaves, Inventario Fotográfico y Depósito',
 		descripcion: 'Recepción de depósito en garantía + primer mes de renta y entrega física.',
 		responsable: 'Match Home / Ambas Partes',
 		parteRelacionada: 'general',
 		duracionEstimadaDias: 1,
+		fase: 'notaria_cierre',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_RENTA_FIRMA'],
 		aplicaA: ['arrendamiento'],
 		condicion: 'siempre',
 		activo: true,
 		creadoEn: BASE_SEED_TIMESTAMP
 	},
 
-	// CIERRE NOTARIAL COMPRAVENTA
+	// FASE 4: CIERRE NOTARIAL COMPRAVENTA
 	{
 		id: 'PASO_NOTARIA_DICTAMEN',
-		orden: 12,
+		orden: 25,
 		titulo: 'Dictaminación Notarial, Certificados (CLG) y Cálculo ISR / Traslado',
 		descripcion: 'Revisión jurídica en Notaría, solicitud de Libertad de Gravamen, no adeudos y cálculo fiscal.',
 		responsable: 'Notaría',
 		parteRelacionada: 'notaria',
 		duracionEstimadaDias: 12,
+		fase: 'notaria_cierre',
+		tipoDias: 'naturales',
+		dependsOn: [
+			'PASO_INFONAVIT_INSCRIPCION',
+			'PASO_BANCO_DICTAMEN',
+			'PASO_FOVISSSTE_AVALUO',
+			'PASO_CONTADO_PLD',
+			'PASO_JUZGADO_REMISION'
+		],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
@@ -1229,12 +1468,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_FIRMA_ESCRITURA',
-		orden: 13,
+		orden: 26,
 		titulo: 'Firma de Escritura Pública ante Notario',
 		descripcion: 'Comparecencia de vendedora, compradora y representante de crédito para firma definitiva.',
 		responsable: 'Notaría / Ambas Partes',
 		parteRelacionada: 'notaria',
 		duracionEstimadaDias: 2,
+		fase: 'notaria_cierre',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_NOTARIA_DICTAMEN'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
@@ -1242,12 +1484,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 	},
 	{
 		id: 'PASO_LIBERACION_ENTREGA',
-		orden: 14,
+		orden: 27,
 		titulo: 'Liberación de Recursos, Entrega de Posesión y Cobro de Honorarios',
-		descripcion: 'Confirmación de transferencia al vendedor, entrega de llaves e inventario, y pago de comisión.',
+		descripcion: 'Confirmación de transferencia al vendedor, entrega de llaves e inventario, y pago de comisión/honorario.',
 		responsable: 'Match Home / Ambas Partes',
 		parteRelacionada: 'general',
 		duracionEstimadaDias: 5,
+		fase: 'notaria_cierre',
+		tipoDias: 'naturales',
+		dependsOn: ['PASO_FIRMA_ESCRITURA'],
 		aplicaA: MODALIDADES_VENTA,
 		condicion: 'siempre',
 		activo: true,
@@ -1258,11 +1503,15 @@ export const PASOS_BASE: PasoMaestro[] = [
 export function crearCatalogoMaestroInicial(): ConfiguracionMaestraTramites {
 	return {
 		id: '__config_maestra__',
-		version: 2,
+		version: 3,
 		updatedAt: Date.now(),
 		ambitos: AMBITOS_BASE.map((a) => ({ ...a })),
 		documentos: DOCUMENTOS_BASE.map((d) => ({ ...d, aplicaA: [...d.aplicaA] })),
 		datos: DATOS_BASE.map((d) => ({ ...d, aplicaA: [...d.aplicaA] })),
-		pasos: PASOS_BASE.map((p) => ({ ...p, aplicaA: [...p.aplicaA] }))
+		pasos: PASOS_BASE.map((p) => ({
+			...p,
+			aplicaA: [...p.aplicaA],
+			dependsOn: p.dependsOn ? [...p.dependsOn] : []
+		}))
 	};
 }

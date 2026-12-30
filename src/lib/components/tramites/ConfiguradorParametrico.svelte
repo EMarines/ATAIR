@@ -284,6 +284,36 @@
 				/>
 				<span>Incluir Cláusulas MASC / Justicia Alternativa (Sala PACTUM)</span>
 			</label>
+
+			{#if config.tipoOperacion === 'compraventa'}
+				<label class="cfg-toggle-pill">
+					<input
+						type="checkbox"
+						checked={Boolean(config.sucesionEnJuzgado)}
+						on:change={(e) => updateRootField('sucesionEnJuzgado', e.currentTarget.checked)}
+					/>
+					<span>Sucesión con expediente en Juzgado</span>
+				</label>
+
+				<label class="cfg-toggle-pill">
+					<input
+						type="checkbox"
+						checked={Boolean(config.requiereApeoDeslinde)}
+						on:change={(e) => updateRootField('requiereApeoDeslinde', e.currentTarget.checked)}
+					/>
+					<span>Requiere Apeo y Deslinde / Rectificación de medidas en RPP</span>
+				</label>
+			{/if}
+
+			<label class="cfg-toggle-pill">
+				<input
+					type="checkbox"
+					checked={Boolean(config.esGestoriaHonorarioFijo)}
+					on:change={(e) =>
+						updateRootField('esGestoriaHonorarioFijo', e.currentTarget.checked)}
+				/>
+				<span>Gestoría con honorario fijo (sin % comisión)</span>
+			</label>
 		</div>
 	</div>
 

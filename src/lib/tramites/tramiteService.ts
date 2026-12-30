@@ -14,16 +14,23 @@ import {
 	inferirConfiguracionDesdeExpediente,
 	LABELS_FORMA_PAGO,
 	LABELS_GARANTIA_RENTA,
-	LABELS_OPERACION
+	LABELS_OPERACION,
+	normalizePhoneLast10,
+	sanitizeDriveFolderName,
+	syncPartesYIndices
 } from './motorRequisitos';
 import type {
 	ConfiguracionMaestraTramites,
 	ConfiguracionTramite,
 	ConfirmacionRequisito,
+	IntervinienteTramite,
 	PasoTramite,
 	RegistroControlChecklist,
+	TramiteBitacoraEntry,
 	TramiteExpediente
 } from './tramiteTypes';
+
+export { normalizePhoneLast10, syncPartesYIndices };
 
 const COLLECTION_NAME = 'tramites';
 export const CONFIG_DOC_ID = '__config_maestra__';
@@ -58,10 +65,12 @@ export function subscribeTramites(
 		(snap) => {
 			const list: TramiteExpediente[] = snap.docs
 				.filter((d) => d.id !== CONFIG_DOC_ID)
-				.map((d) => ({
-					...(d.data() as TramiteExpediente),
-					id: d.id
-				}))
+				.map((d) =>
+					syncPartesYIndices({
+						...(d.data() as TramiteExpediente),
+						id: d.id
+					})
+				)
 				.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 			onData(list);
 		},
@@ -337,12 +346,14 @@ export async function createNewTramite(
 	const desc = describeModalidad(payload.configuracion || CONFIG_DEFAULT_VENTA);
 	const esRenta = payload.configuracion.tipoOperacion === 'arrendamiento';
 
-	const nuevo: TramiteExpediente = {
+	const esGestoriaFijo = Boolean(payload.configuracion.esGestoriaHonorarioFijo);
+	const nuevoRaw: TramiteExpediente = {
 		id,
-		folderName: payload.folderName.trim() || 'Nuevo - Expediente',
+		folderName: sanitizeDriveFolderName(payload.folderName.trim() || 'Nuevo - Expediente'),
 		tipoOperacion: desc.tipoOperacion,
 		modalidadCredito: desc.modalidadCredito,
 		estadoTramite: 'Expediente Iniciado • Checklist Paramétrico Activo',
+		estadoGeneral: 'activo',
 		fechaApertura: today,
 		createdAt: now,
 		updatedAt: now,
@@ -404,13 +415,19 @@ export async function createNewTramite(
 			saldoRestante: esRenta ? 0 : payload.precioORenta || 0,
 			montoNetoInfonavit: 0,
 			gapRecursosPropios: 0,
-			porcentajeComisionInmobiliaria: esRenta ? 0 : 4,
-			comisionInmobiliariaPactada: esRenta
-				? payload.precioORenta || 0
-				: Math.round((payload.precioORenta || 0) * 0.04)
+			tipoHonorario: esGestoriaFijo ? 'fijo' : 'porcentaje',
+			honorarioFijo: esGestoriaFijo ? 0 : undefined,
+			porcentajeComisionInmobiliaria: esRenta || esGestoriaFijo ? 0 : 4,
+			comisionInmobiliariaPactada: esGestoriaFijo
+				? 0
+				: esRenta
+					? payload.precioORenta || 0
+					: Math.round((payload.precioORenta || 0) * 0.04)
 		},
 		documentos: []
 	};
+
+	const nuevo = syncPartesYIndices(nuevoRaw);
 
 	try {
 		await setDoc(doc(db, COLLECTION_NAME, id), sanitizeForFirestore(nuevo));
@@ -469,6 +486,7 @@ export function subscribeConfiguracionMaestra(
 			const raw = snap.data() as Partial<ConfiguracionMaestraTramites>;
 			const base = crearCatalogoMaestroInicial();
 			let docs = Array.isArray(raw.documentos) ? raw.documentos : base.documentos;
+			let pasos = Array.isArray(raw.pasos) ? raw.pasos : base.pasos;
 			const versionActual = raw.version || 1;
 
 			// Migración v1 -> v2: actualizar requisito estricto de INE al 200% y a color
@@ -491,22 +509,71 @@ export function subscribeConfiguracionMaestra(
 				});
 			}
 
+			// Migración v2 -> v3: vigencias, docs/pasos Herrera-Caro y orden/fases/dependsOn sin borrar custom
+			if (versionActual < 3) {
+				const baseDocsById = new Map(base.documentos.map((d) => [d.id, d]));
+				const existingDocIds = new Set(docs.map((d) => d.id));
+				docs = docs.map((d) => {
+					const b = baseDocsById.get(d.id);
+					if (!b) return d;
+					return {
+						...d,
+						vigenciaMaxDias: d.vigenciaMaxDias ?? b.vigenciaMaxDias,
+						requiereAnioEnCurso: d.requiereAnioEnCurso ?? b.requiereAnioEnCurso
+					};
+				});
+				for (const bd of base.documentos) {
+					if (!existingDocIds.has(bd.id)) {
+						docs.push({ ...bd, aplicaA: [...bd.aplicaA] });
+					}
+				}
+
+				const basePasosById = new Map(base.pasos.map((p) => [p.id, p]));
+				const existingPasoIds = new Set(pasos.map((p) => p.id));
+				pasos = pasos.map((p) => {
+					const b = basePasosById.get(p.id);
+					if (!b) return p;
+					return {
+						...p,
+						orden: b.orden,
+						fase: p.fase || b.fase,
+						tipoDias: p.tipoDias || b.tipoDias || 'naturales',
+						dependsOn:
+							Array.isArray(p.dependsOn) && p.dependsOn.length > 0
+								? p.dependsOn
+								: b.dependsOn
+									? [...b.dependsOn]
+									: []
+					};
+				});
+				for (const bp of base.pasos) {
+					if (!existingPasoIds.has(bp.id)) {
+						pasos.push({
+							...bp,
+							aplicaA: [...bp.aplicaA],
+							dependsOn: bp.dependsOn ? [...bp.dependsOn] : []
+						});
+					}
+				}
+				pasos = pasos.sort((a, b) => a.orden - b.orden);
+			}
+
 			const merged: ConfiguracionMaestraTramites = {
 				id: CONFIG_DOC_ID,
-				version: Math.max(versionActual, 2),
+				version: Math.max(versionActual, 3),
 				updatedAt: raw.updatedAt || Date.now(),
 				ambitos: Array.isArray(raw.ambitos) && raw.ambitos.length > 0 ? raw.ambitos : base.ambitos,
 				documentos: docs,
 				datos: Array.isArray(raw.datos) ? raw.datos : base.datos,
-				pasos: Array.isArray(raw.pasos) ? raw.pasos : base.pasos
+				pasos
 			};
 			onData(merged, false);
 
-			if (versionActual < 2 && db) {
+			if (versionActual < 3 && db) {
 				try {
 					await setDoc(ref, sanitizeForFirestore(merged));
 				} catch (migErr) {
-					console.warn('[TramiteService] No se pudo migrar v2 en Firestore:', migErr);
+					console.warn('[TramiteService] No se pudo migrar v3 en Firestore:', migErr);
 				}
 			}
 		},
@@ -565,6 +632,80 @@ export async function saveTramitePasos(
 	}
 }
 
+export async function saveTramiteFechaBase(
+	tramiteId: string,
+	fechaFirmaPromesa: string,
+	pasosRecalculados?: PasoTramite[]
+): Promise<{ success: boolean; error?: unknown }> {
+	if (!db) return { success: false, error: 'Firestore no inicializado' };
+	try {
+		const patch: Record<string, unknown> = {
+			fechaFirmaPromesa,
+			updatedAt: Date.now()
+		};
+		if (pasosRecalculados) {
+			patch.pasos = pasosRecalculados;
+		}
+		await setDoc(doc(db, COLLECTION_NAME, tramiteId), sanitizeForFirestore(patch), {
+			merge: true
+		});
+		return { success: true };
+	} catch (error) {
+		return { success: false, error };
+	}
+}
+
+export async function saveTramiteFinanciero(
+	tramiteId: string,
+	financiero: TramiteExpediente['financiero'],
+	esGestoriaHonorarioFijo?: boolean
+): Promise<{ success: boolean; error?: unknown }> {
+	if (!db) return { success: false, error: 'Firestore no inicializado' };
+	try {
+		const patch: Record<string, unknown> = {
+			financiero,
+			updatedAt: Date.now()
+		};
+		if (esGestoriaHonorarioFijo !== undefined) {
+			patch.configuracion = { esGestoriaHonorarioFijo };
+		}
+		await setDoc(doc(db, COLLECTION_NAME, tramiteId), sanitizeForFirestore(patch), {
+			merge: true
+		});
+		return { success: true };
+	} catch (error) {
+		return { success: false, error };
+	}
+}
+
+export async function saveIntervinientes(
+	tramiteId: string,
+	expedienteActual: TramiteExpediente,
+	intervinientes: IntervinienteTramite[]
+): Promise<{ success: boolean; synced?: TramiteExpediente; error?: unknown }> {
+	const synced = syncPartesYIndices({
+		...expedienteActual,
+		intervinientes
+	});
+	if (!db) return { success: false, synced, error: 'Firestore no inicializado' };
+	try {
+		await setDoc(
+			doc(db, COLLECTION_NAME, tramiteId),
+			sanitizeForFirestore({
+				intervinientes: synced.intervinientes,
+				intervinientesPhones: synced.intervinientesPhones,
+				intervinientesEmails: synced.intervinientesEmails,
+				intervinientesContactIds: synced.intervinientesContactIds,
+				updatedAt: Date.now()
+			}),
+			{ merge: true }
+		);
+		return { success: true, synced };
+	} catch (error) {
+		return { success: false, synced, error };
+	}
+}
+
 export async function saveConfirmacionRequisito(
 	tramiteId: string,
 	reqId: string,
@@ -589,6 +730,64 @@ export async function saveConfirmacionRequisito(
 			);
 			return { success: true };
 		}
+	} catch (error) {
+		return { success: false, error };
+	}
+}
+
+export function subscribeTramiteBitacora(
+	tramiteId: string,
+	onData: (entries: TramiteBitacoraEntry[]) => void,
+	onError?: (err: unknown) => void
+): () => void {
+	if (!browser || !db || !tramiteId) {
+		onData([]);
+		return () => {};
+	}
+	const colRef = collection(db, COLLECTION_NAME, tramiteId, 'bitacora');
+	return onSnapshot(
+		colRef,
+		(snap) => {
+			const list: TramiteBitacoraEntry[] = snap.docs
+				.map((d) => ({
+					...(d.data() as TramiteBitacoraEntry),
+					id: d.id,
+					tramiteId
+				}))
+				.sort((a, b) => (b.timestampMs || 0) - (a.timestampMs || 0));
+			onData(list);
+		},
+		(err) => {
+			console.warn('[TramiteService] Error suscribiendo bitácora:', err);
+			if (onError) onError(err);
+		}
+	);
+}
+
+export async function addTramiteBitacoraEntry(
+	tramiteId: string,
+	entry: Omit<TramiteBitacoraEntry, 'id' | 'tramiteId' | 'timestampMs' | 'fechaIso'> & {
+		id?: string;
+		timestampMs?: number;
+	}
+): Promise<{ success: boolean; entry?: TramiteBitacoraEntry; error?: unknown }> {
+	if (!db) return { success: false, error: 'Firestore no inicializado' };
+	const ts = entry.timestampMs || Date.now();
+	const id = entry.id || `bit_${ts}_${Math.random().toString(36).slice(2, 6)}`;
+	const record: TramiteBitacoraEntry = {
+		...entry,
+		id,
+		tramiteId,
+		timestampMs: ts,
+		fechaIso: new Date(ts).toISOString()
+	};
+	try {
+		await setDoc(
+			doc(db, COLLECTION_NAME, tramiteId, 'bitacora', id),
+			sanitizeForFirestore(record),
+			{ merge: true }
+		);
+		return { success: true, entry: record };
 	} catch (error) {
 		return { success: false, error };
 	}

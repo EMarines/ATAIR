@@ -7,6 +7,7 @@ export interface PushoverNotificationPayload {
 	url?: string;
 	urlTitle?: string;
 	sound?: string;
+	onlyPrimaryAdmin?: boolean;
 }
 
 export interface PushoverDispatchResult {
@@ -15,7 +16,7 @@ export interface PushoverDispatchResult {
 	skippedReason?: string;
 }
 
-function getPushoverRecipientKeys(): string[] {
+function getPushoverRecipientKeys(onlyPrimaryAdmin = false): string[] {
 	const rawList = [
 		env.PUSHOVER_USER_ENRIQUE,
 		env.PUSHOVER_USER_CLAUDIA,
@@ -24,7 +25,7 @@ function getPushoverRecipientKeys(): string[] {
 		.filter(Boolean)
 		.join(',');
 
-	return Array.from(
+	const allKeys = Array.from(
 		new Set(
 			rawList
 				.split(/[,\s;]+/)
@@ -32,6 +33,14 @@ function getPushoverRecipientKeys(): string[] {
 				.filter(Boolean)
 		)
 	);
+
+	if (onlyPrimaryAdmin) {
+		const enriqueKey = env.PUSHOVER_USER_ENRIQUE?.trim();
+		if (enriqueKey) return [enriqueKey];
+		return allKeys.length > 0 ? [allKeys[0]] : [];
+	}
+
+	return allKeys;
 }
 
 /**
@@ -44,7 +53,7 @@ export async function sendPushoverAlert(
 	fetchImpl: typeof fetch = fetch
 ): Promise<PushoverDispatchResult> {
 	const token = env.PUSHOVER_APP_TOKEN?.trim();
-	const users = getPushoverRecipientKeys();
+	const users = getPushoverRecipientKeys(payload.onlyPrimaryAdmin);
 
 	if (!token || users.length === 0) {
 		return {

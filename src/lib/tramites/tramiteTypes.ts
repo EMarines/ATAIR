@@ -39,10 +39,65 @@ export type ParteTrato = 'comprador' | 'vendedor' | 'inmueble';
 export type EstadoControlSistema =
 	| 'pendiente'
 	| 'en_revision'
+	| 'detectado_ia'
 	| 'validado_sistema'
 	| 'cotejado_admin'
 	| 'observacion'
 	| 'no_aplica';
+
+export type EstadoGeneralTramite = 'activo' | 'en_pausa' | 'cerrado' | 'cancelado';
+
+export type RolInterviniente =
+	| 'comprador'
+	| 'conyuge'
+	| 'vendedor'
+	| 'coheredero'
+	| 'albacea'
+	| 'notaria'
+	| 'valuador'
+	| 'tramitador_infonavit'
+	| 'broker'
+	| 'abogado'
+	| 'otro';
+
+export type FasePasoTramite =
+	| 'integracion'
+	| 'regularizacion'
+	| 'credito_avaluo'
+	| 'notaria_cierre';
+
+export type EstadoVigenciaDoc = 'vigente' | 'por_vencer' | 'vencido' | 'sin_fecha';
+
+export interface IntervinienteTramite {
+	id: string;
+	rol: RolInterviniente;
+	nombre: string;
+	telefono?: string;
+	phoneLast10?: string;
+	email?: string;
+	contactId?: string;
+	esPrincipal?: boolean;
+	notas?: string;
+}
+
+export type CanalBitacoraTramite = 'manual' | 'whatsapp' | 'gmail' | 'sistema' | 'ia';
+
+export interface TramiteBitacoraEntry {
+	id: string;
+	tramiteId: string;
+	canal: CanalBitacoraTramite;
+	direccion?: 'inbound' | 'outbound' | 'interno';
+	autorNombre: string;
+	autorRol?: RolInterviniente | 'admin' | 'sistema';
+	texto: string;
+	timestampMs: number;
+	fechaIso: string;
+	waConversationId?: string;
+	messageId?: string;
+	archivoNombre?: string;
+	driveWebViewLink?: string;
+	esInterno?: boolean;
+}
 
 export type TipoRequisito = 'documento' | 'dato';
 
@@ -69,7 +124,10 @@ export type CondicionRegla =
 	| 'clausulas_masc'
 	| 'renta_fiador'
 	| 'renta_poliza'
-	| 'renta_comercial_o_venta';
+	| 'renta_comercial_o_venta'
+	| 'sucesion_juzgado'
+	| 'apeo_deslinde'
+	| 'gestoria_fijo';
 
 export interface AmbitoConfig {
 	id: string;
@@ -91,6 +149,8 @@ export interface DocumentoMaestro {
 	aplicaA: string[];
 	condicion: CondicionRegla;
 	activo: boolean;
+	vigenciaMaxDias?: number;
+	requiereAnioEnCurso?: boolean;
 	creadoEn: number;
 	actualizadoEn?: number;
 }
@@ -118,6 +178,9 @@ export interface PasoMaestro {
 	responsable: string;
 	parteRelacionada?: ParteTrato | 'tramite_externo' | 'notaria' | 'general';
 	duracionEstimadaDias: number;
+	fase?: FasePasoTramite;
+	dependsOn?: string[];
+	tipoDias?: 'naturales' | 'habiles';
 	aplicaA: string[];
 	condicion: CondicionRegla;
 	activo: boolean;
@@ -145,9 +208,16 @@ export interface PasoTramite {
 	responsable: string;
 	parteRelacionada?: ParteTrato | 'tramite_externo' | 'notaria' | 'general';
 	duracionEstimadaDias: number;
+	fase?: FasePasoTramite;
+	dependsOn?: string[];
+	tipoDias?: 'naturales' | 'habiles';
 	estado: EstadoPasoTramite;
+	fechaInicio?: string;
 	fechaEstimada?: string;
 	fechaCompletado?: string;
+	motivoBloqueo?: string;
+	fechaRevisionBloqueo?: string;
+	estadoActualizadoEn?: number;
 	notas?: string;
 	esPersonalizado?: boolean;
 }
@@ -177,6 +247,9 @@ export interface ConfiguracionTramite {
 	exentarIsrCasaHab: boolean;
 	discrepanciaDomicilio: boolean;
 	clausulasMasc: boolean;
+	sucesionEnJuzgado?: boolean;
+	requiereApeoDeslinde?: boolean;
+	esGestoriaHonorarioFijo?: boolean;
 }
 
 export interface RegistroControlChecklist {
@@ -186,6 +259,15 @@ export interface RegistroControlChecklist {
 	archivoUrl?: string;
 	archivoNombre?: string;
 	observacion?: string;
+	fechaEmisionDocumento?: string;
+	fechaVencimiento?: string;
+	driveFileId?: string;
+	driveWebViewLink?: string;
+	driveFileName?: string;
+	iaResumen?: string;
+	iaDatosExtraidos?: Record<string, string>;
+	iaConfianza?: number;
+	iaAlertas?: string[];
 }
 
 export interface TramiteInfonavitInfo {
@@ -225,7 +307,15 @@ export interface TramiteExpediente {
 	tipoOperacion: string;
 	modalidadCredito: string;
 	estadoTramite: string;
+	estadoGeneral?: EstadoGeneralTramite;
 	fechaApertura: string;
+	fechaFirmaPromesa?: string;
+	driveFolderId?: string;
+	driveFolderUrl?: string;
+	intervinientes?: IntervinienteTramite[];
+	intervinientesPhones?: string[];
+	intervinientesEmails?: string[];
+	intervinientesContactIds?: string[];
 	updatedAt?: number;
 	createdAt?: number;
 	isPilotLocal?: boolean;
@@ -284,6 +374,8 @@ export interface TramiteExpediente {
 		estimadoGastosEscrituracionComprador?: number;
 		porcentajeComisionInmobiliaria?: number;
 		comisionInmobiliariaPactada: number;
+		tipoHonorario?: 'porcentaje' | 'fijo';
+		honorarioFijo?: number;
 		penalizacionTotal?: number;
 		repartoPenalizacion?: {
 			parteAfectada: number;
@@ -333,6 +425,18 @@ export interface RequisitoEvaluado {
 	validadoPor?: string;
 	actualizadoEn?: string;
 	observacion?: string;
+	vigenciaMaxDias?: number;
+	requiereAnioEnCurso?: boolean;
+	fechaEmisionDocumento?: string;
+	fechaVencimiento?: string;
+	estadoVigencia?: EstadoVigenciaDoc;
+	driveFileId?: string;
+	driveWebViewLink?: string;
+	driveFileName?: string;
+	iaResumen?: string;
+	iaAlertas?: string[];
+	iaDatosExtraidos?: Record<string, string>;
+	iaConfianza?: number;
 	// Nuevo requisito desde configuración global (⚠️) o excepción puntual
 	requiereConfirmacionNuevo?: boolean;
 	noAplica?: boolean;

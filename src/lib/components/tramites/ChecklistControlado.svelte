@@ -25,6 +25,13 @@
 	const dispatch = createEventDispatcher<{
 		toggleDoc: { reqId: string; nuevoEstado: EstadoControlSistema; validadoPor: string };
 		saveDato: { campoClave: string; valor: string };
+		updateDocMeta: { reqId: string; fechaEmisionDocumento?: string; observacion?: string };
+		confirmIa: {
+			reqId: string;
+			iaDatosExtraidos?: Record<string, string>;
+			validadoPor: string;
+		};
+		requestUpload: { reqId: string };
 	}>();
 
 	// Sincronización inteligente: solo reacciona al cambio de expediente o a actualizaciones del motor,
@@ -298,6 +305,13 @@
 									<div class="req-title-line">
 										<span class="req-title">{req.concepto}</span>
 										<span class="rule-badge">{req.motivoRegla}</span>
+										{#if req.estadoVigencia === 'vencido'}
+											<span class="rule-badge" style="background:rgba(239,68,68,.18);color:#f87171;border-color:rgba(239,68,68,.4);">⏰ Vencido</span>
+										{:else if req.estadoVigencia === 'por_vencer'}
+											<span class="rule-badge" style="background:rgba(245,158,11,.18);color:#fbbf24;border-color:rgba(245,158,11,.4);">⏳ Por vencer</span>
+										{:else if req.estadoVigencia === 'vigente'}
+											<span class="rule-badge" style="background:rgba(16,185,129,.16);color:#34d399;border-color:rgba(16,185,129,.4);">✓ Vigente</span>
+										{/if}
 									</div>
 									<div class="req-meta">
 										Para: <strong>{req.obligatorioPara}</strong>
@@ -382,6 +396,13 @@
 									<div class="req-title-line">
 										<span class="req-title">{req.concepto}</span>
 										<span class="rule-badge">{req.motivoRegla}</span>
+										{#if req.estadoVigencia === 'vencido'}
+											<span class="rule-badge" style="background:rgba(239,68,68,.18);color:#f87171;border-color:rgba(239,68,68,.4);">⏰ Vencido</span>
+										{:else if req.estadoVigencia === 'por_vencer'}
+											<span class="rule-badge" style="background:rgba(245,158,11,.18);color:#fbbf24;border-color:rgba(245,158,11,.4);">⏳ Por vencer</span>
+										{:else if req.estadoVigencia === 'vigente'}
+											<span class="rule-badge" style="background:rgba(16,185,129,.16);color:#34d399;border-color:rgba(16,185,129,.4);">✓ Vigente</span>
+										{/if}
 									</div>
 									<div class="req-meta">
 										Obligatorio para: <strong>{req.obligatorioPara}</strong>
@@ -396,6 +417,74 @@
 											{req.estadoSistema === 'observacion' ? '⚠️' : '📝'} {req.observacion}
 										</div>
 									{/if}
+									{#if req.driveWebViewLink}
+										<div style="margin-top:0.3rem;">
+											<a
+												href={req.driveWebViewLink}
+												target="_blank"
+												rel="noopener noreferrer"
+												class="drive-inline-link"
+											>
+												📂 Drive: {req.driveFileName || 'Ver archivo'}
+											</a>
+										</div>
+									{/if}
+									{#if req.estadoSistema === 'detectado_ia' || req.iaResumen}
+										<div class="ia-review-banner">
+											<div class="ia-banner-head">
+												<span>
+													🤖 {req.iaResumen || 'Documento detectado por IA'}
+													{#if typeof req.iaConfianza === 'number'}
+														<span class="ia-conf">({Math.round(req.iaConfianza * 100)}%)</span>
+													{/if}
+												</span>
+												{#if req.estadoSistema === 'detectado_ia'}
+													<button
+														type="button"
+														class="btn-confirm-ia"
+														on:click={() =>
+															dispatch('confirmIa', {
+																reqId: req.id,
+																iaDatosExtraidos: req.iaDatosExtraidos,
+																validadoPor: currentUserName
+															})}
+													>
+														✅ Confirmar IA (1-clic)
+													</button>
+												{/if}
+											</div>
+											{#if req.iaAlertas && req.iaAlertas.length > 0}
+												<div class="ia-alerts-line">
+													⚠️ {req.iaAlertas.join(' • ')}
+												</div>
+											{/if}
+											{#if req.iaDatosExtraidos && Object.keys(req.iaDatosExtraidos).length > 0}
+												<div class="ia-data-chips">
+													{#each Object.entries(req.iaDatosExtraidos) as [k, v]}
+														<span class="ia-data-chip">
+															<strong>{k}:</strong> {v}
+														</span>
+													{/each}
+												</div>
+											{/if}
+										</div>
+									{/if}
+									{#if req.vigenciaMaxDias || req.requiereAnioEnCurso}
+										<div style="display:flex;align-items:center;gap:0.45rem;margin-top:0.35rem;flex-wrap:wrap;font-size:0.72rem;color:var(--text-muted);">
+											<span>Emisión ({req.requiereAnioEnCurso ? 'año en curso' : `máx ${req.vigenciaMaxDias}d`}):</span>
+											<input
+												type="date"
+												value={req.fechaEmisionDocumento || ''}
+												title="Fecha de emisión del documento para vigilar caducidad"
+												style="padding:0.15rem 0.35rem;border-radius:6px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);font-size:0.72rem;"
+												on:change={(e) =>
+													dispatch('updateDocMeta', {
+														reqId: req.id,
+														fechaEmisionDocumento: e.currentTarget.value || undefined
+													})}
+											/>
+										</div>
+									{/if}
 								</div>
 
 								<div class="req-controls">
@@ -406,10 +495,20 @@
 									>
 										<option value="pendiente">⏳ Pendiente</option>
 										<option value="en_revision">🔎 En Revisión</option>
+										<option value="detectado_ia">🤖 Detectado por IA</option>
 										<option value="cotejado_admin">✅ Cotejado (Admin)</option>
 										<option value="validado_sistema">🤖 Validado Sistema</option>
 										<option value="observacion">⚠️ Con Observación</option>
 									</select>
+
+									<button
+										type="button"
+										class="btn-upload-req"
+										title="Subir PDF o foto a Google Drive con lectura IA"
+										on:click={() => dispatch('requestUpload', { reqId: req.id })}
+									>
+										📤 Subir
+									</button>
 
 									{#if !req.completado}
 										<button class="btn-wa-single" on:click={() => pedirUnoPorWa(req)}>
@@ -884,5 +983,91 @@
 		font-size: 0.82rem;
 		color: var(--text-muted);
 		margin: 0.2rem 0 0;
+	}
+
+	.drive-inline-link {
+		font-size: 0.72rem;
+		color: #38bdf8;
+		text-decoration: underline;
+		font-weight: 600;
+	}
+
+	.ia-review-banner {
+		margin-top: 0.4rem;
+		padding: 0.48rem 0.65rem;
+		border-radius: 8px;
+		border: 1px solid rgba(56, 189, 248, 0.35);
+		background: rgba(56, 189, 248, 0.08);
+		font-size: 0.74rem;
+		color: #e0f2fe;
+	}
+
+	.ia-banner-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.ia-conf {
+		color: #7dd3fc;
+		font-weight: 700;
+		margin-left: 0.25rem;
+	}
+
+	.btn-confirm-ia {
+		padding: 0.26rem 0.62rem;
+		border-radius: 7px;
+		border: 1px solid rgba(16, 185, 129, 0.6);
+		background: rgba(16, 185, 129, 0.2);
+		color: #6ee7b7;
+		font-size: 0.72rem;
+		font-weight: 700;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+
+	.btn-confirm-ia:hover {
+		background: #10b981;
+		color: #052e16;
+	}
+
+	.ia-alerts-line {
+		margin-top: 0.3rem;
+		color: #fcd34d;
+		font-size: 0.71rem;
+	}
+
+	.ia-data-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.3rem;
+		margin-top: 0.35rem;
+	}
+
+	.ia-data-chip {
+		padding: 0.14rem 0.42rem;
+		border-radius: 6px;
+		background: rgba(15, 23, 42, 0.5);
+		border: 1px solid rgba(56, 189, 248, 0.25);
+		font-size: 0.69rem;
+		color: #bae6fd;
+	}
+
+	.btn-upload-req {
+		padding: 0.34rem 0.62rem;
+		border-radius: 7px;
+		border: 1px solid rgba(99, 102, 241, 0.45);
+		background: rgba(99, 102, 241, 0.14);
+		color: #a5b4fc;
+		font-size: 0.74rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.btn-upload-req:hover {
+		background: #6366f1;
+		color: #fff;
 	}
 </style>

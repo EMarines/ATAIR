@@ -1,13 +1,20 @@
+import { crearCatalogoMaestroInicial } from './catalogoBaseTramites';
 import type {
 	AlertaJuridica,
+	CondicionRegla,
+	ConfiguracionMaestraTramites,
 	ConfiguracionTramite,
+	DocumentoMaestro,
 	EstadoCivil,
 	EstadoControlSistema,
+	EstadoVigenciaDoc,
 	FormaPagoVenta,
+	IntervinienteTramite,
 	OrigenInmueble,
 	ParteTrato,
 	PasoTramite,
 	RegimenConyugal,
+	RegistroControlChecklist,
 	RequisitoEvaluado,
 	ResultadoEvaluacionMotor,
 	ResumenCostosTramite,
@@ -99,8 +106,163 @@ export const CONFIG_DEFAULT_VENTA: ConfiguracionTramite = {
 	situacionGravamen: 'libre_gravamen',
 	exentarIsrCasaHab: true,
 	discrepanciaDomicilio: false,
-	clausulasMasc: false
+	clausulasMasc: false,
+	sucesionEnJuzgado: false,
+	requiereApeoDeslinde: false,
+	esGestoriaHonorarioFijo: false
 };
+
+// ============================================================================
+// UTILIDADES DE SANITIZACIÓN Y COMPATIBILIDAD LEGACY
+// ============================================================================
+
+export function sanitizeDriveFolderName(raw: string): string {
+	return String(raw || '')
+		.replace(/[\\/]+/g, ' - ')
+		.replace(/[:*?"<>|]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+export function normalizePhoneLast10(raw?: string | null): string {
+	const digits = String(raw || '').replace(/\D/g, '');
+	if (digits.length >= 10) return digits.slice(-10);
+	return digits;
+}
+
+/**
+ * SSOT de datos de contacto e índices escalares indexables para consultas array-contains en Firestore.
+ * Sincroniza roles principales (comprador, conyuge, vendedor) sin borrar terceros externos.
+ */
+export function syncPartesYIndices(exp: TramiteExpediente): TramiteExpediente {
+	const existentes: IntervinienteTramite[] = Array.isArray(exp.intervinientes)
+		? exp.intervinientes.map((i) => ({ ...i }))
+		: [];
+	const externos = existentes.filter((i) => !i.esPrincipal);
+
+	const principales: IntervinienteTramite[] = [];
+	const dc = exp.datosCapturados || {};
+
+	const compNombre = String(dc.compradorNombre || exp.partes?.compradorTitular?.nombre || '').trim();
+	const compTel = String(dc.compradorTelefono || exp.partes?.compradorTitular?.telefono || '').trim();
+	const compEmail = String(dc.compradorEmail || exp.partes?.compradorTitular?.email || '').trim().toLowerCase();
+	if (compNombre || compTel || compEmail) {
+		principales.push({
+			id: 'principal_comprador',
+			rol: 'comprador',
+			nombre: compNombre || 'Comprador',
+			telefono: compTel || undefined,
+			phoneLast10: normalizePhoneLast10(compTel) || undefined,
+			email: compEmail || undefined,
+			contactId: exp.partes?.compradorTitular?.contactId || undefined,
+			esPrincipal: true
+		});
+	}
+
+	const conyNombre = String(dc.compradorConyugeNombre || exp.partes?.compradoraConyuge?.nombre || '').trim();
+	const conyTel = String(dc.compradorConyugeTelefono || exp.partes?.compradoraConyuge?.telefono || '').trim();
+	const conyEmail = String(dc.compradorConyugeEmail || exp.partes?.compradoraConyuge?.email || '').trim().toLowerCase();
+	if (conyNombre || conyTel || conyEmail) {
+		principales.push({
+			id: 'principal_conyuge',
+			rol: 'conyuge',
+			nombre: conyNombre || 'Cónyuge',
+			telefono: conyTel || undefined,
+			phoneLast10: normalizePhoneLast10(conyTel) || undefined,
+			email: conyEmail || undefined,
+			contactId: exp.partes?.compradoraConyuge?.contactId || undefined,
+			esPrincipal: true
+		});
+	}
+
+	const vendNombre = String(dc.vendedorNombre || exp.partes?.vendedora?.nombre || '').trim();
+	const vendTel = String(dc.vendedorTelefono || exp.partes?.vendedora?.telefono || '').trim();
+	const vendEmail = String(dc.vendedorEmail || exp.partes?.vendedora?.email || '').trim().toLowerCase();
+	if (vendNombre || vendTel || vendEmail) {
+		principales.push({
+			id: 'principal_vendedor',
+			rol: 'vendedor',
+			nombre: vendNombre || 'Vendedor',
+			telefono: vendTel || undefined,
+			phoneLast10: normalizePhoneLast10(vendTel) || undefined,
+			email: vendEmail || undefined,
+			contactId: exp.partes?.vendedora?.contactId || undefined,
+			esPrincipal: true
+		});
+	}
+
+	const externosNorm = externos.map((ext) => ({
+		...ext,
+		phoneLast10: normalizePhoneLast10(ext.telefono) || ext.phoneLast10 || undefined,
+		email: ext.email ? ext.email.trim().toLowerCase() : undefined
+	}));
+
+	const intervinientes = [...principales, ...externosNorm];
+	const phonesSet = new Set<string>();
+	const emailsSet = new Set<string>();
+	const contactsSet = new Set<string>();
+
+	for (const inv of intervinientes) {
+		const p10 = normalizePhoneLast10(inv.telefono || inv.phoneLast10);
+		if (p10.length === 10) phonesSet.add(p10);
+		if (inv.email && inv.email.trim()) emailsSet.add(inv.email.trim().toLowerCase());
+		if (inv.contactId && inv.contactId.trim()) contactsSet.add(inv.contactId.trim());
+	}
+
+	return {
+		...exp,
+		folderName: sanitizeDriveFolderName(exp.folderName || 'Nuevo - Expediente'),
+		estadoGeneral: exp.estadoGeneral || 'activo',
+		intervinientes,
+		intervinientesPhones: Array.from(phonesSet),
+		intervinientesEmails: Array.from(emailsSet),
+		intervinientesContactIds: Array.from(contactsSet)
+	};
+}
+
+export const LEGACY_DOC_ID_MAP: Record<string, string> = {
+	DOC_INM_NUMERO_OFICIAL: 'DOC_INM_ALINEAMIENTO_NUM_OFICIAL',
+	DOC_VEND_ACTA_SUCESION: 'DOC_VEND_SUCESION_ADJUDICACION'
+};
+
+export const LEGACY_DATO_KEY_MAP: Record<string, string> = {
+	compradorNombre: 'DATO_COMP_NOMBRE',
+	compradorTelefono: 'DATO_COMP_TELEFONO',
+	compradorEmail: 'DATO_COMP_EMAIL',
+	compradorCurp: 'DATO_COMP_CURP',
+	compradorRfc: 'DATO_COMP_RFC',
+	compradorNss: 'DATO_COMP_NSS',
+	compradorConyugeNombre: 'DATO_COMP_CONYUGE_NOMBRE',
+	compradorConyugeCurp: 'DATO_COMP_CONYUGE_CURP',
+	compradorConyugeNss: 'DATO_COMP_CONYUGE_NSS',
+	compradorConyugeTelefono: 'DATO_COMP_CONYUGE_TELEFONO',
+	compradorConyugeEmail: 'DATO_COMP_CONYUGE_EMAIL',
+	compradorRepLegal: 'DATO_COMP_REP_LEGAL',
+	fiadorGarantiaResumen: 'DATO_RENTA_FIADOR_NOMBRE',
+	vendedorNombre: 'DATO_VEND_NOMBRE',
+	vendedorTelefono: 'DATO_VEND_TELEFONO',
+	vendedorEmail: 'DATO_VEND_EMAIL',
+	vendedorRfc: 'DATO_VEND_RFC',
+	vendedorClabe: 'DATO_VEND_CLABE',
+	precioORentaPactado: 'DATO_INM_PRECIO_O_RENTA',
+	claveCatastral: 'DATO_INM_CLAVE_CATASTRAL',
+	folioReal: 'DATO_INM_FOLIO_REAL'
+};
+
+function findRegistroChecklist(
+	exp: Partial<TramiteExpediente>,
+	docId: string
+): RegistroControlChecklist | undefined {
+	const ctrl = exp.controlChecklist;
+	if (!ctrl) return undefined;
+	if (ctrl[docId]) return ctrl[docId];
+	for (const [legacyId, canonicalId] of Object.entries(LEGACY_DOC_ID_MAP)) {
+		if (canonicalId === docId && ctrl[legacyId]) {
+			return ctrl[legacyId];
+		}
+	}
+	return undefined;
+}
 
 // ============================================================================
 // PREDICADOS AUXILIARES DE NEGOCIO (Sin duplicación de condiciones)
@@ -192,8 +354,403 @@ const getDato = (exp: TramiteExpediente, clave: string, fallback?: unknown): unk
 	if (custom !== undefined && custom !== null && String(custom).trim() !== '') {
 		return custom;
 	}
+	const legacyKey = LEGACY_DATO_KEY_MAP[clave];
+	if (legacyKey) {
+		const legacyVal = exp.datosCapturados?.[legacyKey];
+		if (legacyVal !== undefined && legacyVal !== null && String(legacyVal).trim() !== '') {
+			return legacyVal;
+		}
+	}
 	return fallback;
 };
+
+const esTelefonoValido = (v: unknown) =>
+	typeof v === 'string' && v.replace(/\D/g, '').length >= 10;
+
+export const REGISTRO_DATOS_SISTEMA: Record<
+	string,
+	{ extractor: (exp: TramiteExpediente) => unknown; validador: (val: unknown) => boolean }
+> = {
+	compradorNombre: {
+		extractor: (e) => getDato(e, 'compradorNombre', e.partes?.compradorTitular?.nombre),
+		validador: tieneTextoMin(5)
+	},
+	compradorTelefono: {
+		extractor: (e) => getDato(e, 'compradorTelefono', e.partes?.compradorTitular?.telefono),
+		validador: esTelefonoValido
+	},
+	compradorEmail: {
+		extractor: (e) => getDato(e, 'compradorEmail', e.partes?.compradorTitular?.email),
+		validador: esEmailValido
+	},
+	compradorCurp: {
+		extractor: (e) => getDato(e, 'compradorCurp', e.partes?.compradorTitular?.curp),
+		validador: esCurpValida
+	},
+	compradorRfc: {
+		extractor: (e) => getDato(e, 'compradorRfc', e.partes?.compradorTitular?.rfc),
+		validador: esRfcValido
+	},
+	compradorNss: {
+		extractor: (e) => getDato(e, 'compradorNss', e.partes?.compradorTitular?.nss),
+		validador: esNssValido
+	},
+	compradorConyugeNombre: {
+		extractor: (e) => getDato(e, 'compradorConyugeNombre', e.partes?.compradoraConyuge?.nombre),
+		validador: tieneTextoMin(5)
+	},
+	compradorConyugeCurp: {
+		extractor: (e) => getDato(e, 'compradorConyugeCurp', e.partes?.compradoraConyuge?.curp),
+		validador: esCurpValida
+	},
+	compradorConyugeNss: {
+		extractor: (e) => getDato(e, 'compradorConyugeNss', e.partes?.compradoraConyuge?.nss),
+		validador: esNssValido
+	},
+	compradorConyugeTelefono: {
+		extractor: (e) =>
+			getDato(e, 'compradorConyugeTelefono', e.partes?.compradoraConyuge?.telefono),
+		validador: esTelefonoValido
+	},
+	compradorConyugeEmail: {
+		extractor: (e) => getDato(e, 'compradorConyugeEmail', e.partes?.compradoraConyuge?.email),
+		validador: esEmailValido
+	},
+	compradorRepLegal: {
+		extractor: (e) =>
+			getDato(e, 'compradorRepLegal', e.partes?.compradorTitular?.representanteLegal),
+		validador: tieneTextoMin(5)
+	},
+	fiadorGarantiaResumen: {
+		extractor: (e) =>
+			getDato(
+				e,
+				'fiadorGarantiaResumen',
+				e.partes?.compradorTitular?.fiadorNombre
+					? `${e.partes.compradorTitular.fiadorNombre} (${e.partes.compradorTitular.fiadorFolioRealGarantia || ''})`
+					: ''
+			),
+		validador: tieneTextoMin(6)
+	},
+	vendedorNombre: {
+		extractor: (e) => getDato(e, 'vendedorNombre', e.partes?.vendedora?.nombre),
+		validador: tieneTextoMin(5)
+	},
+	vendedorTelefono: {
+		extractor: (e) => getDato(e, 'vendedorTelefono', e.partes?.vendedora?.telefono),
+		validador: esTelefonoValido
+	},
+	vendedorEmail: {
+		extractor: (e) => getDato(e, 'vendedorEmail', e.partes?.vendedora?.email),
+		validador: esEmailValido
+	},
+	vendedorRfc: {
+		extractor: (e) => getDato(e, 'vendedorRfc', e.partes?.vendedora?.rfc),
+		validador: esRfcValido
+	},
+	vendedorClabe: {
+		extractor: (e) => getDato(e, 'vendedorClabe', e.partes?.vendedora?.clabeBancaria),
+		validador: esClabeValida
+	},
+	precioORentaPactado: {
+		extractor: (e) =>
+			getDato(
+				e,
+				'precioORentaPactado',
+				e.financiero?.precioPactado || e.financiero?.rentaMensual
+			),
+		validador: esMontoPositivo
+	},
+	claveCatastral: {
+		extractor: (e) => getDato(e, 'claveCatastral', e.inmueble?.claveCatastral),
+		validador: tieneTextoMin(5)
+	},
+	folioReal: {
+		extractor: (e) =>
+			getDato(
+				e,
+				'folioReal',
+				e.inmueble?.folioReal || e.inmueble?.antecedentePropiedad?.rppInscripcion
+			),
+		validador: tieneTextoMin(3)
+	}
+};
+
+export function ambitoAplicaAConfig(aplicaA: string[], config: ConfiguracionTramite): boolean {
+	if (!Array.isArray(aplicaA) || aplicaA.length === 0) return false;
+	const modalidad = ES_RENTA(config) ? 'arrendamiento' : config.formaPago || 'bancario';
+	return aplicaA.includes(modalidad);
+}
+
+export function evaluarCondicionRegla(
+	condicion: CondicionRegla,
+	config: ConfiguracionTramite
+): boolean {
+	switch (condicion) {
+		case 'siempre':
+			return true;
+		case 'comprador_fisica':
+			return config.comprador.tipoPersona === 'fisica';
+		case 'comprador_casado':
+			return config.comprador.tipoPersona === 'fisica' && config.comprador.estadoCivil === 'casado';
+		case 'comprador_divorciado':
+			return (
+				config.comprador.tipoPersona === 'fisica' && config.comprador.estadoCivil === 'divorciado'
+			);
+		case 'comprador_viudo':
+			return config.comprador.tipoPersona === 'fisica' && config.comprador.estadoCivil === 'viudo';
+		case 'comprador_moral':
+			return config.comprador.tipoPersona === 'moral';
+		case 'comprador_requiere_conyuge':
+			return COMPRADOR_REQUIERE_CONYUGE(config);
+		case 'vendedor_fisica':
+			return config.vendedor.tipoPersona === 'fisica';
+		case 'vendedor_casado':
+			return config.vendedor.tipoPersona === 'fisica' && config.vendedor.estadoCivil === 'casado';
+		case 'vendedor_casado_mancomunado':
+			return VENDEDOR_CASADO_MANCOMUNADO_ONEROSO(config);
+		case 'vendedor_divorciado':
+			return (
+				config.vendedor.tipoPersona === 'fisica' && config.vendedor.estadoCivil === 'divorciado'
+			);
+		case 'vendedor_viudo':
+			return config.vendedor.tipoPersona === 'fisica' && config.vendedor.estadoCivil === 'viudo';
+		case 'vendedor_moral':
+			return config.vendedor.tipoPersona === 'moral';
+		case 'con_gravamen':
+			return ES_VENTA(config) && config.situacionGravamen !== 'libre_gravamen';
+		case 'sucesion_herencia':
+			return (
+				ES_VENTA(config) &&
+				(config.origenInmueble === 'herencia_sucesion' || config.origenInmueble === 'adjudicacion')
+			);
+		case 'discrepancia_domicilio':
+			return ES_VENTA(config) && Boolean(config.discrepanciaDomicilio);
+		case 'exentar_isr':
+			return (
+				ES_VENTA(config) && config.vendedor.tipoPersona === 'fisica' && Boolean(config.exentarIsrCasaHab)
+			);
+		case 'clausulas_masc':
+			return Boolean(config.clausulasMasc);
+		case 'renta_fiador':
+			return ES_RENTA(config) && config.garantiaRenta === 'fiador_propiedad';
+		case 'renta_poliza':
+			return ES_RENTA(config) && config.garantiaRenta === 'poliza_juridica';
+		case 'renta_comercial_o_venta':
+			return (
+				ES_VENTA(config) ||
+				config.comprador.tipoPersona === 'moral' ||
+				config.vendedor.tipoPersona === 'moral' ||
+				config.usoArrendamiento === 'comercial'
+			);
+		case 'sucesion_juzgado':
+			return ES_VENTA(config) && Boolean(config.sucesionEnJuzgado);
+		case 'apeo_deslinde':
+			return ES_VENTA(config) && Boolean(config.requiereApeoDeslinde);
+		case 'gestoria_fijo':
+			return Boolean(config.esGestoriaHonorarioFijo);
+		default:
+			return false;
+	}
+}
+
+function describirMotivoCondicion(condicion: CondicionRegla, config: ConfiguracionTramite): string {
+	switch (condicion) {
+		case 'comprador_requiere_conyuge':
+			return config.formaPago === 'infonavit_conyugal'
+				? 'Infonavit Conyugal'
+				: `Comprador ${labelSituacionParte(config.comprador)}`;
+		case 'vendedor_casado_mancomunado':
+			return 'Vendedor Casado Soc. Conyugal (Oneroso)';
+		case 'con_gravamen':
+			return `Gravamen: ${LABELS_GRAVAMEN[config.situacionGravamen]}`;
+		case 'sucesion_herencia':
+			return `Origen: ${LABELS_ORIGEN_INMUEBLE[config.origenInmueble]}`;
+		case 'discrepancia_domicilio':
+			return 'Discrepancia de Número Oficial';
+		case 'sucesion_juzgado':
+			return 'Sucesión con Expediente en Juzgado';
+		case 'apeo_deslinde':
+			return 'Apeo y Deslinde / Rectificación RPP';
+		case 'gestoria_fijo':
+			return 'Gestoría con Honorario Fijo';
+		case 'clausulas_masc':
+			return 'Cláusulas MASC (Sala PACTUM)';
+		case 'renta_fiador':
+			return 'Arrendamiento con Fiador';
+		case 'renta_poliza':
+			return 'Arrendamiento con Póliza Jurídica';
+		case 'exentar_isr':
+			return 'Exención ISR Casa Habitación';
+		default:
+			return ES_RENTA(config)
+				? 'Arrendamiento'
+				: LABELS_FORMA_PAGO[config.formaPago || 'bancario'];
+	}
+}
+
+export function evaluarVigenciaDocumento(
+	doc: Pick<DocumentoMaestro, 'vigenciaMaxDias' | 'requiereAnioEnCurso'>,
+	registro?: RegistroControlChecklist,
+	todayIso: string = new Date().toISOString().slice(0, 10)
+): EstadoVigenciaDoc | undefined {
+	if (!doc.vigenciaMaxDias && !doc.requiereAnioEnCurso) {
+		return undefined;
+	}
+	if (!registro?.fechaEmisionDocumento && !registro?.fechaVencimiento) {
+		return 'sin_fecha';
+	}
+	const todayMs = new Date(`${todayIso}T00:00:00Z`).getTime();
+	if (Number.isNaN(todayMs)) return 'sin_fecha';
+
+	if (registro.fechaVencimiento) {
+		const vencMs = new Date(`${registro.fechaVencimiento.slice(0, 10)}T00:00:00Z`).getTime();
+		if (!Number.isNaN(vencMs)) {
+			const diffDias = Math.floor((vencMs - todayMs) / (1000 * 60 * 60 * 24));
+			if (diffDias < 0) return 'vencido';
+			if (diffDias <= 15) return 'por_vencer';
+			return 'vigente';
+		}
+	}
+
+	if (doc.requiereAnioEnCurso && registro.fechaEmisionDocumento) {
+		const emisionYear = Number(registro.fechaEmisionDocumento.slice(0, 4));
+		const currentYear = Number(todayIso.slice(0, 4));
+		if (Number.isFinite(emisionYear) && emisionYear < currentYear) {
+			return 'vencido';
+		}
+		return 'vigente';
+	}
+
+	if (doc.vigenciaMaxDias && registro.fechaEmisionDocumento) {
+		const emisionMs = new Date(`${registro.fechaEmisionDocumento.slice(0, 10)}T00:00:00Z`).getTime();
+		if (!Number.isNaN(emisionMs)) {
+			const dias = Math.floor((todayMs - emisionMs) / (1000 * 60 * 60 * 24));
+			if (dias > doc.vigenciaMaxDias) return 'vencido';
+			if (dias >= doc.vigenciaMaxDias - 15) return 'por_vencer';
+			return 'vigente';
+		}
+	}
+
+	return 'sin_fecha';
+}
+
+function addDaysIso(baseIso: string, days: number): string {
+	const d = new Date(`${baseIso.slice(0, 10)}T00:00:00Z`);
+	if (Number.isNaN(d.getTime())) return baseIso;
+	d.setUTCDate(d.getUTCDate() + Math.max(0, Math.round(days)));
+	return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Materializa pasos de ruta crítica filtrados por configuración y catálogo maestro,
+ * con protección topológica contra ciclos en dependsOn[] y conservación de estados/pasos custom.
+ */
+export function materializarPasosRutaCritica(
+	config: ConfiguracionTramite,
+	configMaestra: ConfiguracionMaestraTramites,
+	pasosExistentes: PasoTramite[] = [],
+	fechaBaseIso?: string
+): PasoTramite[] {
+	const existentesMap = new Map<string, PasoTramite>();
+	for (const p of pasosExistentes) {
+		existentesMap.set(p.id, p);
+	}
+
+	const aplicables = [...(configMaestra.pasos || [])]
+		.filter(
+			(p) => p.activo && ambitoAplicaAConfig(p.aplicaA, config) && evaluarCondicionRegla(p.condicion, config)
+		)
+		.sort((a, b) => a.orden - b.orden);
+
+	const validIds = new Set(aplicables.map((p) => p.id));
+	const byId = new Map(aplicables.map((p) => [p.id, p]));
+
+	// Limpiar dependencias que no aplican y detectar/romper ciclos (DFS 3 colores)
+	const safeDeps = new Map<string, string[]>();
+	for (const p of aplicables) {
+		safeDeps.set(
+			p.id,
+			(p.dependsOn || []).filter((depId) => validIds.has(depId) && depId !== p.id)
+		);
+	}
+
+	const state = new Map<string, 0 | 1 | 2>(); // 0=unvisited, 1=visiting, 2=done
+	const topoOrder: string[] = [];
+	const visit = (id: string) => {
+		const s = state.get(id) || 0;
+		if (s === 2) return;
+		if (s === 1) return; // ciclo detectado -> ignorar arista de regreso
+		state.set(id, 1);
+		const deps = safeDeps.get(id) || [];
+		const cleaned: string[] = [];
+		for (const dep of deps) {
+			if (state.get(dep) === 1) {
+				continue; // rompe el ciclo
+			}
+			cleaned.push(dep);
+			visit(dep);
+		}
+		safeDeps.set(id, cleaned);
+		state.set(id, 2);
+		topoOrder.push(id);
+	};
+
+	for (const p of aplicables) {
+		visit(p.id);
+	}
+
+	const baseIso =
+		fechaBaseIso && /^\d{4}-\d{2}-\d{2}/.test(fechaBaseIso)
+			? fechaBaseIso.slice(0, 10)
+			: new Date().toISOString().slice(0, 10);
+
+	const endOffsetMap = new Map<string, number>();
+	for (const id of topoOrder) {
+		const p = byId.get(id)!;
+		const deps = safeDeps.get(id) || [];
+		const startOffset =
+			deps.length > 0 ? Math.max(...deps.map((d) => endOffsetMap.get(d) || 0)) : 0;
+		endOffsetMap.set(id, startOffset + Math.max(1, Number(p.duracionEstimadaDias || 1)));
+	}
+
+	const resultado: PasoTramite[] = aplicables.map((pm, idx) => {
+		const prev = existentesMap.get(pm.id);
+		const endDays = endOffsetMap.get(pm.id) || Math.max(1, pm.duracionEstimadaDias || 1);
+		const startDays = Math.max(0, endDays - Math.max(1, pm.duracionEstimadaDias || 1));
+		return {
+			id: pm.id,
+			orden: idx + 1,
+			titulo: pm.titulo,
+			descripcion: pm.descripcion,
+			responsable: pm.responsable,
+			parteRelacionada: pm.parteRelacionada,
+			duracionEstimadaDias: Math.max(1, Number(pm.duracionEstimadaDias || 1)),
+			fase: pm.fase || 'integracion',
+			dependsOn: safeDeps.get(pm.id) || [],
+			tipoDias: pm.tipoDias || 'naturales',
+			estado: prev?.estado || 'pendiente',
+			fechaInicio: prev?.fechaInicio || addDaysIso(baseIso, startDays),
+			fechaEstimada: prev?.fechaEstimada || addDaysIso(baseIso, endDays),
+			fechaCompletado: prev?.fechaCompletado,
+			motivoBloqueo: prev?.motivoBloqueo,
+			fechaRevisionBloqueo: prev?.fechaRevisionBloqueo,
+			estadoActualizadoEn: prev?.estadoActualizadoEn,
+			notas: prev?.notas
+		};
+	});
+
+	// Conservar pasos personalizados agregados a mano en el expediente
+	const customSteps = pasosExistentes.filter((p) => p.esPersonalizado);
+	for (const cp of customSteps) {
+		resultado.push({
+			...cp,
+			orden: resultado.length + 1
+		});
+	}
+
+	return resultado;
+}
 
 const REGLAS_REQUISITOS: ReglaRequisitoDef[] = [
 	// ------------------------------------------------------------------------
@@ -947,10 +1504,6 @@ const LEGACY_TO_RULE_MAP: Record<string, { part: 'comprador' | 'vendedor'; legac
 };
 
 export function inferirConfiguracionDesdeExpediente(exp: TramiteExpediente): ConfiguracionTramite {
-	if (exp.configuracion) {
-		return exp.configuracion;
-	}
-
 	const opStr = (exp.tipoOperacion || '').toLowerCase();
 	const credStr = (exp.modalidadCredito || '').toLowerCase();
 	const esRenta = opStr.includes('renta') || opStr.includes('arrend');
@@ -981,7 +1534,7 @@ export function inferirConfiguracionDesdeExpediente(exp: TramiteExpediente): Con
 			exp.inmueble.numeroEscritura.trim() !== exp.inmueble.numeroOficial.trim()
 	);
 
-	return {
+	const base: ConfiguracionTramite = {
 		tipoOperacion: esRenta ? 'arrendamiento' : 'compraventa',
 		formaPago: esRenta ? undefined : formaPago,
 		usoArrendamiento: esRenta ? 'habitacional' : undefined,
@@ -1000,7 +1553,29 @@ export function inferirConfiguracionDesdeExpediente(exp: TramiteExpediente): Con
 		situacionGravamen: 'libre_gravamen',
 		exentarIsrCasaHab: true,
 		discrepanciaDomicilio: hayDiscrepancia,
-		clausulasMasc: false
+		clausulasMasc: false,
+		sucesionEnJuzgado: false,
+		requiereApeoDeslinde: false,
+		esGestoriaHonorarioFijo: Boolean(exp.financiero?.tipoHonorario === 'fijo')
+	};
+
+	const raw = exp.configuracion;
+	if (!raw) return base;
+
+	return {
+		...base,
+		...raw,
+		comprador: {
+			...base.comprador,
+			...(raw.comprador || {})
+		},
+		vendedor: {
+			...base.vendedor,
+			...(raw.vendedor || {})
+		},
+		sucesionEnJuzgado: Boolean(raw.sucesionEnJuzgado ?? base.sucesionEnJuzgado),
+		requiereApeoDeslinde: Boolean(raw.requiereApeoDeslinde ?? base.requiereApeoDeslinde),
+		esGestoriaHonorarioFijo: Boolean(raw.esGestoriaHonorarioFijo ?? base.esGestoriaHonorarioFijo)
 	};
 }
 
@@ -1081,6 +1656,36 @@ export function generarAlertasJuridicas(config: ConfiguracionTramite): AlertaJur
 		});
 	}
 
+	if (ES_VENTA(config) && config.requiereApeoDeslinde) {
+		alertas.push({
+			id: 'ALERTA_APEO_DESLINDE',
+			nivel: 'critica',
+			titulo: 'Apeo y Deslinde / Rectificación de Medidas en RPP',
+			detalle:
+				'Discrepancia de superficie detectada: el avalúo bancario debe esperar a la boleta RPP rectificada tras la diligencia judicial y ratificación pericial.'
+		});
+	}
+
+	if (ES_VENTA(config) && config.sucesionEnJuzgado) {
+		alertas.push({
+			id: 'ALERTA_SUCESION_JUZGADO',
+			nivel: 'advertencia',
+			titulo: 'Sucesión con Expediente en Juzgado',
+			detalle:
+				'Vigilar localización y remisión física del expediente desde Juzgado Civil hacia la Notaría designada; considerar periodos vacacionales judiciales.'
+		});
+	}
+
+	if (config.esGestoriaHonorarioFijo) {
+		alertas.push({
+			id: 'ALERTA_GESTORIA_HONORARIO_FIJO',
+			nivel: 'info',
+			titulo: 'Gestoría con Honorario Fijo Pactado',
+			detalle:
+				'Operación bajo convenio de gestoría notarial/hipotecaria con honorario fijo (sin comisión porcentual sobre el precio de venta).'
+		});
+	}
+
 	return alertas;
 }
 
@@ -1094,10 +1699,14 @@ function etiquetaEstado(estado: EstadoControlSistema): string {
 			return 'Validado por Sistema ✓';
 		case 'cotejado_admin':
 			return 'Cotejado por Admin ✓';
+		case 'detectado_ia':
+			return 'Detectado por IA 🤖';
 		case 'en_revision':
 			return 'En Revisión';
 		case 'observacion':
 			return 'Con Observación ⚠️';
+		case 'no_aplica':
+			return 'No Aplica';
 		default:
 			return 'Pendiente';
 	}
@@ -1105,7 +1714,8 @@ function etiquetaEstado(estado: EstadoControlSistema): string {
 
 export function evaluarRequisitosTramite(
 	config: ConfiguracionTramite,
-	expediente?: Partial<TramiteExpediente> | null
+	expediente?: Partial<TramiteExpediente> | null,
+	configMaestra?: ConfiguracionMaestraTramites | null
 ): ResultadoEvaluacionMotor {
 	const expSeguro = (expediente || {
 		partes: { vendedora: { nombre: '' }, compradorTitular: { nombre: '' } },
@@ -1114,75 +1724,170 @@ export function evaluarRequisitosTramite(
 		documentos: []
 	}) as TramiteExpediente;
 
+	const maestra = configMaestra || crearCatalogoMaestroInicial();
 	const requisitosEvaluados: RequisitoEvaluado[] = [];
+	const seenIds = new Set<string>();
+	const confirmaciones = expSeguro.confirmacionesRequisitos || {};
 
-	for (const regla of REGLAS_REQUISITOS) {
-		if (!regla.aplica(config)) continue;
+	// 1. Evaluar DATOS desde configMaestra + extras del expediente
+	const datosFuente = [
+		...(maestra.datos || []).filter((d) => d.activo),
+		...(expSeguro.requisitosExtraDatos || []).filter((d) => d.activo !== false)
+	];
 
-		if (regla.tipo === 'dato') {
-			const valorCrudo = regla.extractor ? regla.extractor(expSeguro) : '';
-			const valorStr =
-				valorCrudo !== undefined && valorCrudo !== null ? String(valorCrudo).trim() : '';
-			const esValido = regla.validador ? regla.validador(valorStr) : valorStr.length > 0;
-			const estadoSistema: EstadoControlSistema = esValido ? 'validado_sistema' : 'pendiente';
+	for (const dato of datosFuente) {
+		if (seenIds.has(dato.id)) continue;
+		const esExtra = Boolean(
+			expSeguro.requisitosExtraDatos?.some((x) => x.id === dato.id)
+		);
+		if (!esExtra) {
+			if (!ambitoAplicaAConfig(dato.aplicaA, config)) continue;
+			if (!evaluarCondicionRegla(dato.condicion, config)) continue;
+		}
+		seenIds.add(dato.id);
 
-			const conceptoResuelto =
-				typeof regla.concepto === 'function' ? regla.concepto(config) : regla.concepto;
-
+		const conf = confirmaciones[dato.id];
+		if (conf?.estado === 'no_aplica') {
 			requisitosEvaluados.push({
-				id: regla.id,
-				parte: regla.parte,
+				id: dato.id,
+				parte: dato.parte,
 				tipo: 'dato',
-				concepto: conceptoResuelto,
-				obligatorioPara: regla.obligatorioPara,
-				motivoRegla: regla.motivoRegla(config),
-				completado: esValido,
-				estadoSistema,
-				estatusEtiqueta: esValido ? 'Dato Validado ✓' : 'Dato Faltante',
-				campoClave: regla.campoClave,
-				valorActual: valorStr,
-				placeholder: regla.placeholder,
-				ayudaFormato: regla.ayudaFormato,
-				formatoValido: esValido,
+				concepto: dato.titulo,
+				obligatorioPara: dato.obligatorioPara,
+				motivoRegla: describirMotivoCondicion(dato.condicion, config),
+				completado: true,
+				estadoSistema: 'no_aplica',
+				estatusEtiqueta: 'No Aplica',
+				noAplica: true,
+				motivoNoAplica: conf.motivo,
+				esExcepcionExpediente: esExtra,
+				campoClave: dato.campoClave,
+				placeholder: dato.placeholder,
+				ayudaFormato: dato.ayudaFormato,
 				controladoAutomaticamente: true
 			});
-		} else {
-			const registro = expSeguro.controlChecklist?.[regla.id];
-			let estadoSistema: EstadoControlSistema = registro?.estado || 'pendiente';
+			continue;
+		}
 
-			// Compatibilidad heredada si no hay registro aún en controlChecklist
-			if (!registro && LEGACY_TO_RULE_MAP[regla.id]) {
-				const map = LEGACY_TO_RULE_MAP[regla.id];
-				const arr =
-					map.part === 'comprador' ? expSeguro.checklistComprador : expSeguro.checklistVendedor;
-				const match = arr?.find((item) => item.id === map.legacyId);
-				if (match?.completado) {
-					estadoSistema = 'validado_sistema';
-				}
-			}
+		const reg = REGISTRO_DATOS_SISTEMA[dato.campoClave];
+		const valorCrudo = reg ? reg.extractor(expSeguro) : getDato(expSeguro, dato.campoClave, '');
+		const valorStr =
+			valorCrudo !== undefined && valorCrudo !== null ? String(valorCrudo).trim() : '';
+		const esValido = reg ? reg.validador(valorStr) : tieneTextoMin(2)(valorStr);
+		const estadoSistema: EstadoControlSistema = esValido ? 'validado_sistema' : 'pendiente';
 
-			const completado =
-				estadoSistema === 'validado_sistema' || estadoSistema === 'cotejado_admin';
+		requisitosEvaluados.push({
+			id: dato.id,
+			parte: dato.parte,
+			tipo: 'dato',
+			concepto: dato.titulo,
+			obligatorioPara: dato.obligatorioPara,
+			motivoRegla: describirMotivoCondicion(dato.condicion, config),
+			completado: esValido,
+			estadoSistema,
+			estatusEtiqueta: esValido ? 'Dato Validado ✓' : 'Dato Faltante',
+			campoClave: dato.campoClave,
+			valorActual: valorStr,
+			placeholder: dato.placeholder,
+			ayudaFormato: dato.ayudaFormato,
+			formatoValido: esValido,
+			esExcepcionExpediente: esExtra,
+			creadoEn: dato.creadoEn,
+			controladoAutomaticamente: true
+		});
+	}
 
-			const conceptoResuelto =
-				typeof regla.concepto === 'function' ? regla.concepto(config) : regla.concepto;
+	// 2. Evaluar DOCUMENTOS desde configMaestra + extras del expediente
+	const docsFuente = [
+		...(maestra.documentos || []).filter((d) => d.activo),
+		...(expSeguro.requisitosExtraDocs || []).filter((d) => d.activo !== false)
+	];
+	const todayIso = new Date().toISOString().slice(0, 10);
 
+	for (const docDef of docsFuente) {
+		if (seenIds.has(docDef.id)) continue;
+		const esExtra = Boolean(expSeguro.requisitosExtraDocs?.some((x) => x.id === docDef.id));
+		if (!esExtra) {
+			if (!ambitoAplicaAConfig(docDef.aplicaA, config)) continue;
+			if (!evaluarCondicionRegla(docDef.condicion, config)) continue;
+		}
+		seenIds.add(docDef.id);
+
+		const conf = confirmaciones[docDef.id];
+		if (conf?.estado === 'no_aplica') {
 			requisitosEvaluados.push({
-				id: regla.id,
-				parte: regla.parte,
+				id: docDef.id,
+				parte: docDef.parte,
 				tipo: 'documento',
-				concepto: conceptoResuelto,
-				obligatorioPara: regla.obligatorioPara,
-				motivoRegla: regla.motivoRegla(config),
-				completado,
-				estadoSistema,
-				estatusEtiqueta: etiquetaEstado(estadoSistema),
-				validadoPor: registro?.validadoPor,
-				actualizadoEn: registro?.actualizadoEn,
-				observacion: registro?.observacion,
+				concepto: docDef.titulo,
+				descripcion: docDef.descripcion,
+				dependencia: docDef.dependencia,
+				costoEstimado: docDef.costoEstimado,
+				pagadoPor: docDef.pagadoPor,
+				obligatorioPara: docDef.obligatorioPara,
+				motivoRegla: describirMotivoCondicion(docDef.condicion, config),
+				completado: true,
+				estadoSistema: 'no_aplica',
+				estatusEtiqueta: 'No Aplica',
+				noAplica: true,
+				motivoNoAplica: conf.motivo,
+				esExcepcionExpediente: esExtra,
 				controladoAutomaticamente: false
 			});
+			continue;
 		}
+
+		const registro = findRegistroChecklist(expSeguro, docDef.id);
+		let estadoSistema: EstadoControlSistema = registro?.estado || 'pendiente';
+
+		// Compatibilidad heredada si no hay registro aún en controlChecklist
+		if (!registro && LEGACY_TO_RULE_MAP[docDef.id]) {
+			const map = LEGACY_TO_RULE_MAP[docDef.id];
+			const arr =
+				map.part === 'comprador' ? expSeguro.checklistComprador : expSeguro.checklistVendedor;
+			const match = arr?.find((item) => item.id === map.legacyId);
+			if (match?.completado) {
+				estadoSistema = 'validado_sistema';
+			}
+		}
+
+		const completado =
+			estadoSistema === 'validado_sistema' || estadoSistema === 'cotejado_admin';
+		const estadoVigencia = evaluarVigenciaDocumento(docDef, registro, todayIso);
+
+		requisitosEvaluados.push({
+			id: docDef.id,
+			parte: docDef.parte,
+			tipo: 'documento',
+			concepto: docDef.titulo,
+			descripcion: docDef.descripcion,
+			dependencia: docDef.dependencia,
+			costoEstimado: docDef.costoEstimado,
+			pagadoPor: docDef.pagadoPor,
+			obligatorioPara: docDef.obligatorioPara,
+			motivoRegla: describirMotivoCondicion(docDef.condicion, config),
+			completado,
+			estadoSistema,
+			estatusEtiqueta: etiquetaEstado(estadoSistema),
+			validadoPor: registro?.validadoPor,
+			actualizadoEn: registro?.actualizadoEn,
+			observacion: registro?.observacion,
+			vigenciaMaxDias: docDef.vigenciaMaxDias,
+			requiereAnioEnCurso: docDef.requiereAnioEnCurso,
+			fechaEmisionDocumento: registro?.fechaEmisionDocumento,
+			fechaVencimiento: registro?.fechaVencimiento,
+			estadoVigencia,
+			driveFileId: registro?.driveFileId,
+			driveWebViewLink: registro?.driveWebViewLink,
+			driveFileName: registro?.driveFileName,
+			iaResumen: registro?.iaResumen,
+			iaAlertas: registro?.iaAlertas,
+			iaDatosExtraidos: registro?.iaDatosExtraidos,
+			iaConfianza: registro?.iaConfianza,
+			esExcepcionExpediente: esExtra,
+			creadoEn: docDef.creadoEn,
+			controladoAutomaticamente: false
+		});
 	}
 
 	const alertas = generarAlertasJuridicas(config);
@@ -1197,8 +1902,13 @@ export function evaluarRequisitosTramite(
 	const porcentajeDocs = docs.length > 0 ? Math.round((docsCompletados / docs.length) * 100) : 0;
 	const porcentajeDatos = datos.length > 0 ? Math.round((datosCompletados / datos.length) * 100) : 0;
 
-	// Pasos del trámite
-	const pasos: PasoTramite[] = expSeguro.pasos || [];
+	// Pasos de ruta crítica materializados desde configMaestra
+	const pasos: PasoTramite[] = materializarPasosRutaCritica(
+		config,
+		maestra,
+		expSeguro.pasos || [],
+		expSeguro.fechaFirmaPromesa || expSeguro.fechaApertura
+	);
 	const totalPasos = pasos.length;
 	const pasosCompletados = pasos.filter((p) => p.estado === 'completado').length;
 	const pasosEnCurso = pasos.filter((p) => p.estado === 'en_curso').length;
@@ -1228,7 +1938,9 @@ export function evaluarRequisitosTramite(
 
 	// Tiempos
 	const pasoActual =
-		pasos.find((p) => p.estado === 'en_curso') || pasos.find((p) => p.estado === 'pendiente');
+		pasos.find((p) => p.estado === 'bloqueado') ||
+		pasos.find((p) => p.estado === 'en_curso') ||
+		pasos.find((p) => p.estado === 'pendiente');
 	const diasTotales = pasos.reduce((acc, p) => acc + (p.duracionEstimadaDias || 0), 0);
 	const diasRestantes = pasos
 		.filter((p) => p.estado !== 'completado')

@@ -87,6 +87,16 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdminEmail() {
+      return isAuthenticated() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() in [
+          'matchhomebr@gmail.com',
+          'emarines@live.com.mx',
+          'cla-ve@hotmail.com'
+        ];
+    }
+
     function isValidUrl(url) {
       return url is string &&
         (url.matches("^https://.*") || url.matches("^http://.*"));
@@ -215,10 +225,20 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
-    // 📁 Trámites y Expedientes Inmobiliarios: Lectura y escritura abierta para
-    // gestión en campo, quickAdminLogin y sincronización paramétrica desde ATAIR
+    // 📁 Trámites y Expedientes Inmobiliarios (ATAIR Trámites 360):
+    // Acceso restringido exclusivamente a las 3 cuentas administradoras autorizadas
+    // con sesión real de Firebase Auth (no anónima).
     match /tramites/{tramiteId} {
-      allow read, write: if true;
+      allow read, write: if isAdminEmail();
+
+      match /bitacora/{entryId} {
+        allow read, write: if isAdminEmail();
+      }
+    }
+
+    // Cola DLQ de ingesta de trámites (acceso exclusivo vía firebase-admin)
+    match /tramites_ingest_jobs/{jobId} {
+      allow read, write: if false;
     }
 
     // 🔒 Colecciones internas de backend (acceso exclusivo vía firebase-admin en SvelteKit/Vercel)

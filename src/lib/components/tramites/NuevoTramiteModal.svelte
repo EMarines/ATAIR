@@ -4,14 +4,19 @@
 	import { contactsStore, propertiesStore } from '$lib/stores/dataStore';
 	import {
 		CONFIG_DEFAULT_VENTA,
-		evaluarRequisitosTramite
+		evaluarRequisitosTramite,
+		sanitizeDriveFolderName
 	} from '$lib/tramites/motorRequisitos';
-	import type { ConfiguracionTramite } from '$lib/tramites/tramiteTypes';
+	import type {
+		ConfiguracionMaestraTramites,
+		ConfiguracionTramite
+	} from '$lib/tramites/tramiteTypes';
 	import type { CrearTramitePayload } from '$lib/tramites/tramiteService';
 	import ConfiguradorParametrico from './ConfiguradorParametrico.svelte';
 
 	export let open = false;
 	export let saving = false;
+	export let configMaestra: ConfiguracionMaestraTramites | undefined = undefined;
 
 	const dispatch = createEventDispatcher<{
 		close: void;
@@ -123,7 +128,9 @@
 			return;
 		}
 		dispatch('submit', {
-			folderName: folderName.trim() || `${compradorNombre.split(' ')[0]} - ${vendedorNombre.split(' ')[0]}`,
+			folderName: sanitizeDriveFolderName(
+				folderName.trim() || `${compradorNombre.split(' ')[0]} - ${vendedorNombre.split(' ')[0]}`
+			),
 			configuracion: config,
 			compradorNombre,
 			compradorTelefono,
@@ -140,7 +147,7 @@
 		});
 	}
 
-	$: previewEval = evaluarRequisitosTramite(config);
+	$: previewEval = evaluarRequisitosTramite(config, null, configMaestra);
 </script>
 
 {#if open}

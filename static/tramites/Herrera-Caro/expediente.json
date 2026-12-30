@@ -1,6 +1,7 @@
 {
   "id": "TRAMITE-2026-002",
-  "folderName": "Herrera/Caro",
+  "folderName": "Herrera - Caro",
+  "estadoGeneral": "activo",
   "tipoOperacion": "Compraventa",
   "modalidadCredito": "Crédito Hipotecario Bancario",
   "estadoTramite": "Sucesión Madura • Apeo y Deslinde en Trámite • Listo para Crédito Bancario",
@@ -22,14 +23,17 @@
     "origenInmueble": "herencia_sucesion",
     "situacionGravamen": "libre_gravamen",
     "exentarIsrCasaHab": false,
-    "discrepanciaDomicilio": true,
-    "clausulasMasc": true
+    "discrepanciaDomicilio": false,
+    "clausulasMasc": true,
+    "sucesionEnJuzgado": false,
+    "requiereApeoDeslinde": true,
+    "esGestoriaHonorarioFijo": true
   },
   "inmueble": {
     "calle": "Emiliano Zapata",
     "numeroEscritura": "215",
-    "numeroOficial": "2222",
-    "colonia": "Revolución",
+    "numeroOficial": "215",
+    "colonia": "Francisco Villa",
     "codigoPostal": "31134",
     "ciudad": "Chihuahua",
     "estado": "Chihuahua",
@@ -57,14 +61,14 @@
       "nombre": "Ramiro Caro Molina (Sucesión) / Albacea Ramiro Caro Nájera",
       "nombreEnEscritura": "Herlinda Nájera Marrufo y Ramiro Caro Molina",
       "estadoCivil": "Soltero",
-      "rfc": "CANR600101XXX",
-      "curp": "CANR600101HCHXXX00",
+      "rfc": "CANR720330UU2",
+      "curp": "CANR720330HCHRJM05",
       "telefono": "614-123-4567",
       "email": "ramiro.caro@gmail.com",
-      "domicilio": "Calle Emiliano Zapata 215, Col. Revolución, Chihuahua"
+      "domicilio": "Calle Emiliano Zapata 215, Col. Francisco Villa, Chihuahua"
     },
     "compradorTitular": {
-      "nombre": "Yessica Herrera",
+      "nombre": "Yessica Jasmin Herrera Gaspar",
       "estadoCivil": "Soltera",
       "telefono": "614-987-6543",
       "email": "yessica.herrera@gmail.com"
@@ -78,12 +82,15 @@
     "saldoRestante": 1850000.0,
     "montoNetoInfonavit": 0,
     "gapRecursosPropios": 0,
-    "porcentajeComisionInmobiliaria": 4,
-    "comisionInmobiliariaPactada": 76000.0
+    "porcentajeComisionInmobiliaria": 0,
+    "comisionInmobiliariaPactada": 20000.0,
+    "tipoHonorario": "fijo",
+    "honorarioFijo": 20000.0
   },
   "datosCapturados": {
-    "vendedorNombre": "Ramiro Caro",
-    "compradorNombre": "Yessica Herrera",
+    "vendedorNombre": "Ramiro Caro Nájera",
+    "vendedorRfc": "CANR720330UU2",
+    "compradorNombre": "Yessica Jasmin Herrera Gaspar",
     "precioORentaPactado": "1900000"
   },
   "controlChecklist": {

@@ -11,6 +11,7 @@
 	} from '$lib/firebase/authManager';
 	import { goto } from '$app/navigation';
 	import { onMount } from 'svelte';
+	import { isSandbox } from '$lib/firebase_toggle';
 
 	// Creamos variables locales para el formulario
 	let email = '';
@@ -122,6 +123,7 @@
 	}
 
 	async function handleQuickAdmin() {
+		if (!isSandbox) return;
 		quickAdminLogin('emarines@live.com.mx');
 		await goto('/');
 	}
@@ -189,12 +191,14 @@
 			{/if}
 		</div>
 
-		<div class="quick-admin-box">
-			<div class="divider"><span>O ACCESO DIRECTO ADMIN</span></div>
-			<button type="button" class="btn-quick-admin" on:click={handleQuickAdmin}>
-				👑 Entrar como Enrique Marines (Admin)
-			</button>
-		</div>
+		{#if isSandbox}
+			<div class="quick-admin-box">
+				<div class="divider"><span>O ACCESO DIRECTO ADMIN</span></div>
+				<button type="button" class="btn-quick-admin" on:click={handleQuickAdmin}>
+					👑 Entrar como Enrique Marines (Admin)
+				</button>
+			</div>
+		{/if}
 	</div>
 </div>
 

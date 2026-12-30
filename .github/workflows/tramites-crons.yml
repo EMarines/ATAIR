@@ -1,0 +1,58 @@
+name: ATAIR Trámites 360 Crons
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+    - cron: '30 14 * * *' # 08:30 AM Chihuahua (UTC-6)
+  workflow_dispatch:
+
+concurrency:
+  group: atair-tramites-crons
+  cancel-in-progress: false
+
+jobs:
+  gmail-poll:
+    if: github.event.schedule == '*/15 * * * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Gmail Poll & Queue Drain
+        env:
+          ATAIR_BASE_URL: ${{ secrets.ATAIR_BASE_URL }}
+          ATAIR_INTERNAL_API_SECRET: ${{ secrets.ATAIR_INTERNAL_API_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          BASE_URL="${ATAIR_BASE_URL:-https://atair.vercel.app}"
+          BASE_URL="${BASE_URL%/}"
+          if [ -z "$ATAIR_INTERNAL_API_SECRET" ] && [ -z "$CRON_SECRET" ]; then
+            echo "Error: falta configurar ATAIR_INTERNAL_API_SECRET o CRON_SECRET en GitHub Secrets."
+            exit 1
+          fi
+          curl --fail-with-body -sS --max-time 65 -X POST \
+            -H "Content-Type: application/json" \
+            -H "x-internal-secret: ${ATAIR_INTERNAL_API_SECRET}" \
+            -H "x-cron-secret: ${CRON_SECRET}" \
+            "${BASE_URL}/api/tramites/gmail-poll"
+
+  health-cron:
+    if: github.event.schedule == '30 14 * * *' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger Daily Health Alerts (Agenda + Pushover)
+        env:
+          ATAIR_BASE_URL: ${{ secrets.ATAIR_BASE_URL }}
+          ATAIR_INTERNAL_API_SECRET: ${{ secrets.ATAIR_INTERNAL_API_SECRET }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          BASE_URL="${ATAIR_BASE_URL:-https://atair.vercel.app}"
+          BASE_URL="${BASE_URL%/}"
+          if [ -z "$ATAIR_INTERNAL_API_SECRET" ] && [ -z "$CRON_SECRET" ]; then
+            echo "Error: falta configurar ATAIR_INTERNAL_API_SECRET o CRON_SECRET en GitHub Secrets."
+            exit 1
+          fi
+          curl --fail-with-body -sS --max-time 30 -X POST \
+            -H "Content-Type: application/json" \
+            -H "x-internal-secret: ${ATAIR_INTERNAL_API_SECRET}" \
+            -H "x-cron-secret: ${CRON_SECRET}" \
+            "${BASE_URL}/api/tramites/health-cron"

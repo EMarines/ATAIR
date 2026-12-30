@@ -11,16 +11,30 @@ import {
   type User
 } from 'firebase/auth';
 import { doc, onSnapshot, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { auth, db } from '$lib/firebase_toggle';
+import { auth, db, isSandbox } from '$lib/firebase_toggle';
 import { writable, get } from 'svelte/store';
 import { goto } from '$app/navigation';
 import { browser } from '$app/environment';
+
+function clearAuthCache() {
+  if (!browser) return;
+  try {
+    localStorage.removeItem('atair_cached_user');
+    localStorage.removeItem('atair_cached_profile');
+  } catch {}
+}
 
 function getInitialUser() {
   if (!browser) return null;
   try {
     const raw = localStorage.getItem('atair_cached_user');
-    return raw ? JSON.parse(raw) : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!isSandbox && parsed?.uid === 'admin-enrique-marines') {
+      clearAuthCache();
+      return null;
+    }
+    return parsed;
   } catch {
     return null;
   }
@@ -32,8 +46,16 @@ function getInitialProfile() {
     const raw = localStorage.getItem('atair_cached_profile');
     if (!raw) return null;
     const parsed = JSON.parse(raw);
-    if (parsed && (isEmailAdmin(parsed.email) || parsed.role === 'admin')) {
+    if (!isSandbox && parsed?.uid === 'admin-enrique-marines') {
+      clearAuthCache();
+      return null;
+    }
+    if (parsed && isEmailAdmin(parsed.email)) {
       parsed.role = 'admin';
+    } else if (parsed && isSandbox && parsed.role === 'admin') {
+      parsed.role = 'admin';
+    } else if (parsed && !isSandbox && parsed.role === 'admin') {
+      parsed.role = 'user';
     }
     return parsed;
   } catch {
@@ -41,14 +63,11 @@ function getInitialProfile() {
   }
 }
 
-// Correos con privilegios de Administrador
+// Correos con privilegios de Administrador (lista canónica exacta)
 export const ADMIN_EMAILS = [
   'matchhomebr@gmail.com',
-  'matchhome@hotmail.com',
-  'marines.enrique@gmail.com',
   'emarines@live.com.mx',
-  'enrique@matchhome.net',
-  'director@matchhome.net'
+  'cla-ve@hotmail.com'
 ];
 
 /**
@@ -76,6 +95,10 @@ let authListenerAttached = false;
  * Acceso directo como Administrador (Enrique Marines)
  */
 export function quickAdminLogin(email = 'emarines@live.com.mx') {
+  if (!isSandbox) {
+    console.warn('⚠️ [AuthManager] quickAdminLogin deshabilitado en producción. Usa Firebase Auth real.');
+    return null;
+  }
   const profile = {
     email: email,
     role: 'admin',
@@ -231,6 +254,19 @@ export async function initializeAuthManager() {
     }
 
     if (user) {
+      if (!isSandbox && user.isAnonymous) {
+        console.warn('🔥 [AuthManager] Sesión anónima descartada en producción');
+        userStore.set(null);
+        userProfile.set(null);
+        clearAuthCache();
+        if (auth) {
+          signOut(auth).catch((e) => console.warn('[AuthManager] signOut anonymous:', e));
+        }
+        authLoading.set(false);
+        authInitialized.set(true);
+        return;
+      }
+
       userStore.set(user);
       if (browser) {
         try {
@@ -260,19 +296,14 @@ export async function initializeAuthManager() {
     } else {
       console.log('🔥 [AuthManager] Usuario nulo (logout o inicial)');
       const cached = get(userProfile);
-      if (cached && (cached.role === 'admin' || isEmailAdmin(cached.email))) {
+      if (isSandbox && cached && (cached.role === 'admin' || isEmailAdmin(cached.email))) {
         authLoading.set(false);
         authInitialized.set(true);
         return;
       }
       userStore.set(null);
       userProfile.set(null);
-      if (browser) {
-        try {
-          localStorage.removeItem('atair_cached_user');
-          localStorage.removeItem('atair_cached_profile');
-        } catch {}
-      }
+      clearAuthCache();
     }
     
     authLoading.set(false);
@@ -398,7 +429,7 @@ export async function loginWithEmailPassword(email: string, password: string) {
         const user = userCredential.user;
         if (user) {
             userStore.set(user);
-            const isAdmin = ADMIN_EMAILS.includes(user.email || '');
+            const isAdmin = isEmailAdmin(user.email);
             const quickProfile = { email: user.email, role: isAdmin ? 'admin' : 'user', uid: user.uid };
             userProfile.set(quickProfile);
             if (browser) {
@@ -443,7 +474,7 @@ export async function registerWithEmailPassword(email: string, password: string)
         const user = userCredential.user;
         if (user) {
             userStore.set(user);
-            const isAdmin = ADMIN_EMAILS.includes(user.email || '');
+            const isAdmin = isEmailAdmin(user.email);
             const quickProfile = { email: user.email, role: isAdmin ? 'admin' : 'user', uid: user.uid };
             userProfile.set(quickProfile);
             if (browser) {

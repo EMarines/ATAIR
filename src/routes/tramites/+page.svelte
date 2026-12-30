@@ -3,11 +3,27 @@
 	import { fade } from 'svelte/transition';
 	import '../../styles/main.css';
 	import { userProfile, userStore } from '$lib/firebase/authManager';
+	import { isSandbox } from '$lib/firebase_toggle';
 	import ConfiguradorParametrico from '$lib/components/tramites/ConfiguradorParametrico.svelte';
 	import ConfiguracionMaestraModal from '$lib/components/tramites/ConfiguracionMaestraModal.svelte';
 	import ChecklistControlado from '$lib/components/tramites/ChecklistControlado.svelte';
 	import NuevoTramiteModal from '$lib/components/tramites/NuevoTramiteModal.svelte';
-	import { crearCatalogoMaestroInicial } from '$lib/tramites/catalogoBaseTramites';
+	import RutaCriticaGantt from '$lib/components/tramites/RutaCriticaGantt.svelte';
+	import TramitesHealthMonitor from '$lib/components/tramites/TramitesHealthMonitor.svelte';
+	import BovedaUploadPanel from '$lib/components/tramites/BovedaUploadPanel.svelte';
+	import TramiteWhatsAppModal from '$lib/components/tramites/TramiteWhatsAppModal.svelte';
+	import { calcularHonorarioTramite } from '$lib/tramites/rutaCriticaUtils';
+	import {
+		generateBitacoraDocxBlob,
+		generateBitacoraPrintableHtml,
+		generateInformativoHtml,
+		type AudienciaReporte
+	} from '$lib/tramites/exportadoresTramite';
+	import {
+		crearCatalogoMaestroInicial,
+		LABELS_ROL_INTERVINIENTE
+	} from '$lib/tramites/catalogoBaseTramites';
+	import { contactsStore } from '$lib/stores/dataStore';
 	import {
 		CONFIG_DEFAULT_VENTA,
 		evaluarRequisitosTramite,
@@ -15,6 +31,7 @@
 		LABELS_ESTADO_CIVIL
 	} from '$lib/tramites/motorRequisitos';
 	import {
+		addTramiteBitacoraEntry,
 		createNewTramite,
 		deleteTramite,
 		describeModalidad,
@@ -23,24 +40,51 @@
 		resetConfiguracionMaestraToSeed,
 		saveCapturedDatum,
 		saveConfiguracionMaestra,
+		saveIntervinientes,
 		saveTramiteConfig,
+		saveTramiteFechaBase,
+		saveTramiteFinanciero,
+		saveTramitePasos,
 		subscribeConfiguracionMaestra,
+		subscribeTramiteBitacora,
 		subscribeTramites,
+		syncPartesYIndices,
 		syncPilotToFirestore,
 		updateChecklistControlState
 	} from '$lib/tramites/tramiteService';
 	import type { CrearTramitePayload } from '$lib/tramites/tramiteService';
 	import type {
+		CanalBitacoraTramite,
 		ConfiguracionMaestraTramites,
 		ConfiguracionTramite,
 		EstadoControlSistema,
+		IntervinienteTramite,
+		PasoTramite,
+		RolInterviniente,
+		TramiteBitacoraEntry,
 		TramiteExpediente
 	} from '$lib/tramites/tramiteTypes';
 
 	let tramites: TramiteExpediente[] = [];
 	let selectedId: string | null = null;
-	let activeTab: 'checklist' | 'configurador' | 'general' | 'financiero' | 'documentos' =
+	let activeTab: 'checklist' | 'ruta' | 'bitacora' | 'configurador' | 'general' | 'financiero' | 'documentos' =
 		'checklist';
+	let savingRuta = false;
+	let savingFinanciero = false;
+	let finTipoHonorario: 'porcentaje' | 'fijo' = 'porcentaje';
+	let finPorcentaje = 4;
+	let finHonorarioFijo = 20000;
+	let lastFinSyncId: string | null = null;
+
+	// Reportes externos + Bitácora viva
+	let reporteAudiencia: AudienciaReporte = 'comprador';
+	let bitacoraEntries: TramiteBitacoraEntry[] = [];
+	let unsubscribeBitacora: (() => void) | null = null;
+	let lastBitacoraExpId: string | null = null;
+	let nuevaBitCanal: CanalBitacoraTramite = 'manual';
+	let nuevaBitTexto = '';
+	let savingBitacora = false;
+	let exportingDocx = false;
 	let searchQuery = '';
 	let notificationMsg = '';
 	let firestoreStatus: 'conectado' | 'cargando' | 'solo_local' = 'cargando';
@@ -50,11 +94,88 @@
 	let modalConfigMaestraOpen = false;
 	let savingConfigMaestra = false;
 	let creatingTramite = false;
+	let uploadTargetReqId = '';
 	let pilotLocalCache: TramiteExpediente | null = null;
 	let localCacheExpedientes: TramiteExpediente[] = [];
 	let configMaestra: ConfiguracionMaestraTramites = crearCatalogoMaestroInicial();
 	let unsubscribeTramites: (() => void) | null = null;
 	let unsubscribeConfigMaestra: (() => void) | null = null;
+
+	// Formulario compacto de terceros / intervinientes
+	let nuevoInvRol: RolInterviniente = 'notaria';
+	let nuevoInvNombre = '';
+	let nuevoInvTelefono = '';
+	let nuevoInvEmail = '';
+	let nuevoInvContactId = '';
+	let savingIntervinientes = false;
+	let waModalOpen = false;
+	let waModalInterviniente: IntervinienteTramite | null = null;
+
+	function openWhatsAppModal(inv: IntervinienteTramite) {
+		waModalInterviniente = inv;
+		waModalOpen = true;
+	}
+
+	const ROLES_TERCEROS: RolInterviniente[] = [
+		'notaria',
+		'valuador',
+		'tramitador_infonavit',
+		'broker',
+		'abogado',
+		'albacea',
+		'coheredero',
+		'otro'
+	];
+
+	function onSelectIntervinienteContact(id: string) {
+		nuevoInvContactId = id;
+		const c = ($contactsStore || []).find((x) => x.id === id);
+		if (!c) return;
+		nuevoInvNombre = `${c.name || ''} ${c.lastname || ''}`.trim();
+		nuevoInvTelefono = c.telephon || '';
+		nuevoInvEmail = c.email || '';
+	}
+
+	async function handleAddInterviniente() {
+		if (!selectedTramite || !nuevoInvNombre.trim()) return;
+		const nuevo: IntervinienteTramite = {
+			id: `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+			rol: nuevoInvRol,
+			nombre: nuevoInvNombre.trim(),
+			telefono: nuevoInvTelefono.trim() || undefined,
+			email: nuevoInvEmail.trim().toLowerCase() || undefined,
+			contactId: nuevoInvContactId || undefined,
+			esPrincipal: false
+		};
+		const nextList = [...(selectedTramite.intervinientes || []), nuevo];
+		await persistIntervinientes(nextList, 'Interviniente agregado');
+		nuevoInvNombre = '';
+		nuevoInvTelefono = '';
+		nuevoInvEmail = '';
+		nuevoInvContactId = '';
+	}
+
+	async function handleRemoveInterviniente(invId: string) {
+		if (!selectedTramite) return;
+		const nextList = (selectedTramite.intervinientes || []).filter((i) => i.id !== invId);
+		await persistIntervinientes(nextList, 'Interviniente eliminado');
+	}
+
+	async function persistIntervinientes(nextList: IntervinienteTramite[], msg: string) {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const syncedLocal = syncPartesYIndices({
+			...selectedTramite,
+			intervinientes: nextList
+		});
+		patchLocalTramite(tId, () => ({ ...syncedLocal, updatedAt: Date.now() }));
+		if (firestoreStatus === 'conectado') {
+			savingIntervinientes = true;
+			await saveIntervinientes(tId, selectedTramite, nextList);
+			savingIntervinientes = false;
+		}
+		showToast(msg);
+	}
 
 	const formatCurrency = (val: number | undefined) => {
 		const num = Number(val || 0);
@@ -69,8 +190,8 @@
 		}, 3200);
 	}
 
-	function getMetricasCard(t: TramiteExpediente) {
-		const evalCard = evaluarRequisitosTramite(inferirConfiguracionDesdeExpediente(t), t);
+	function getMetricasCard(t: TramiteExpediente, maestra: ConfiguracionMaestraTramites = configMaestra) {
+		const evalCard = evaluarRequisitosTramite(inferirConfiguracionDesdeExpediente(t), t, maestra);
 		const res = evalCard.resumen;
 		const pctTramite = res.porcentaje;
 		const pctDocs = res.totalDocs > 0 ? Math.round((res.docsCompletados / res.totalDocs) * 100) : 0;
@@ -91,8 +212,13 @@
 
 	async function inicializarExpedientes() {
 		firestoreStatus = 'cargando';
-		localCacheExpedientes = await loadAllLocalExpedientes();
-		pilotLocalCache = localCacheExpedientes[0] || null;
+		if (isSandbox) {
+			localCacheExpedientes = await loadAllLocalExpedientes();
+			pilotLocalCache = localCacheExpedientes[0] || null;
+		} else {
+			localCacheExpedientes = [];
+			pilotLocalCache = null;
+		}
 
 		if (unsubscribeTramites) unsubscribeTramites();
 
@@ -103,48 +229,54 @@
 				firestoreStatus = 'conectado';
 				firestoreWarning = '';
 
-				const pilotoCloud = cloudList.find((t) => t.id === 'TRAMITE-2026-001');
-				const eqLocal = pilotLocalCache?.inmueble?.equipamientoIncluido || [];
-				const eqCloud = pilotoCloud?.inmueble?.equipamientoIncluido || [];
+				if (isSandbox) {
+					const pilotoCloud = cloudList.find((t) => t.id === 'TRAMITE-2026-001');
+					const eqLocal = pilotLocalCache?.inmueble?.equipamientoIncluido || [];
+					const eqCloud = pilotoCloud?.inmueble?.equipamientoIncluido || [];
 
-				const localDocsCount = pilotLocalCache?.documentos?.length || 0;
-				const cloudDocsCount = pilotoCloud?.documentos?.length || 0;
-				const localUpdated = pilotLocalCache?.updatedAt || 0;
-				const cloudUpdated = pilotoCloud?.updatedAt || 0;
+					const localDocsCount = pilotLocalCache?.documentos?.length || 0;
+					const cloudDocsCount = pilotoCloud?.documentos?.length || 0;
+					const localUpdated = pilotLocalCache?.updatedAt || 0;
+					const cloudUpdated = pilotoCloud?.updatedAt || 0;
 
-				if (
-					!pilotSyncAttempted &&
-					pilotLocalCache &&
-					(!pilotoCloud ||
-						localUpdated > cloudUpdated ||
-						localDocsCount > cloudDocsCount ||
-						eqLocal.length > eqCloud.length)
-				) {
-					pilotSyncAttempted = true;
-					const synced = await syncPilotToFirestore(pilotLocalCache);
-					if (synced) return;
-				}
+					if (
+						!pilotSyncAttempted &&
+						pilotLocalCache &&
+						(!pilotoCloud ||
+							localUpdated > cloudUpdated ||
+							localDocsCount > cloudDocsCount ||
+							eqLocal.length > eqCloud.length)
+					) {
+						pilotSyncAttempted = true;
+						const synced = await syncPilotToFirestore(pilotLocalCache);
+						if (synced) return;
+					}
 
-				// Unificar nube y locales para asegurar que Herrera/Caro y Espinoza aparezcan siempre
-				const cloudIds = new Set(cloudList.map((t) => t.id));
-				const faltantes = localCacheExpedientes.filter((loc) => !cloudIds.has(loc.id));
-				const combined = [...cloudList, ...faltantes];
+					// En sandbox, unificar nube y locales para pruebas piloto
+					const cloudIds = new Set(cloudList.map((t) => t.id));
+					const faltantes = localCacheExpedientes.filter((loc) => !cloudIds.has(loc.id));
+					const combined = [...cloudList, ...faltantes];
 
-				tramites = combined;
-				// En inicio selectedId se mantiene null para ver solo las tarjetas
-				if (selectedId && !combined.some((t) => t.id === selectedId)) {
-					selectedId = null;
+					tramites = combined;
+					if (selectedId && !combined.some((t) => t.id === selectedId)) {
+						selectedId = null;
+					}
+				} else {
+					tramites = cloudList;
+					if (selectedId && !cloudList.some((t) => t.id === selectedId)) {
+						selectedId = null;
+					}
 				}
 			},
 			(err: unknown) => {
-				console.warn('[Tramites] Fallback local activado:', err);
+				console.warn('[Tramites] Error suscribiendo Firestore:', err);
 				firestoreStatus = 'solo_local';
 				const msg = err instanceof Error ? err.message : String(err);
 				if (msg.toLowerCase().includes('permission')) {
 					firestoreWarning =
-						'Modo Local Temporal: falta permiso de escritura en la colección tramites de Firestore.';
+						'Acceso restringido: inicia sesión en /login con una cuenta administradora autorizada (matchhomebr@gmail.com, emarines@live.com.mx o cla-ve@hotmail.com).';
 				}
-				tramites = localCacheExpedientes;
+				tramites = isSandbox ? localCacheExpedientes : [];
 				if (selectedId && !tramites.some((t) => t.id === selectedId)) {
 					selectedId = null;
 				}
@@ -186,7 +318,110 @@
 	onDestroy(() => {
 		if (unsubscribeTramites) unsubscribeTramites();
 		if (unsubscribeConfigMaestra) unsubscribeConfigMaestra();
+		if (unsubscribeBitacora) unsubscribeBitacora();
 	});
+
+	$: if (selectedId !== lastBitacoraExpId) {
+		lastBitacoraExpId = selectedId;
+		if (unsubscribeBitacora) {
+			unsubscribeBitacora();
+			unsubscribeBitacora = null;
+		}
+		bitacoraEntries = [];
+		if (selectedId) {
+			unsubscribeBitacora = subscribeTramiteBitacora(selectedId, (entries) => {
+				bitacoraEntries = entries;
+			});
+		}
+	}
+
+	function downloadTextBlob(content: string, filename: string, mime = 'text/html;charset=utf-8') {
+		const blob = new Blob([content], { type: mime });
+		const url = URL.createObjectURL(blob);
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = filename;
+		document.body.appendChild(a);
+		a.click();
+		document.body.removeChild(a);
+		setTimeout(() => URL.revokeObjectURL(url), 5000);
+	}
+
+	function openHtmlPreview(content: string) {
+		const blob = new Blob([content], { type: 'text/html;charset=utf-8' });
+		const url = URL.createObjectURL(blob);
+		window.open(url, '_blank', 'noopener,noreferrer');
+		setTimeout(() => URL.revokeObjectURL(url), 30000);
+	}
+
+	function handleDownloadInformativo() {
+		if (!selectedTramite || !evaluacionActual) return;
+		const html = generateInformativoHtml(selectedTramite, evaluacionActual, reporteAudiencia);
+		const today = new Date().toISOString().slice(0, 10);
+		const safeFolder = selectedTramite.folderName.replace(/\s+/g, '_');
+		downloadTextBlob(html, `Avance_${safeFolder}_${reporteAudiencia}_${today}.html`);
+		showToast(`Reporte HTML sanitizado (${reporteAudiencia}) descargado`);
+	}
+
+	function handlePreviewInformativo() {
+		if (!selectedTramite || !evaluacionActual) return;
+		const html = generateInformativoHtml(selectedTramite, evaluacionActual, reporteAudiencia);
+		openHtmlPreview(html);
+	}
+
+	function handleExportBitacoraPdf() {
+		if (!selectedTramite || !evaluacionActual) return;
+		const html = generateBitacoraPrintableHtml(selectedTramite, evaluacionActual, bitacoraEntries);
+		openHtmlPreview(html);
+		showToast('Vista imprimible lista (usa Imprimir → Guardar como PDF)');
+	}
+
+	async function handleExportBitacoraDocx() {
+		if (!selectedTramite || !evaluacionActual) return;
+		exportingDocx = true;
+		try {
+			const blob = await generateBitacoraDocxBlob(selectedTramite, evaluacionActual, bitacoraEntries);
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			const today = new Date().toISOString().slice(0, 10);
+			const safeFolder = selectedTramite.folderName.replace(/\s+/g, '_');
+			a.href = url;
+			a.download = `Bitacora_${safeFolder}_${today}.docx`;
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			setTimeout(() => URL.revokeObjectURL(url), 5000);
+			showToast('Bitácora Word (.docx) descargada');
+		} catch (err) {
+			console.error('[Tramites] Error exportando DOCX:', err);
+			showToast('Error al generar el archivo Word (.docx)');
+		} finally {
+			exportingDocx = false;
+		}
+	}
+
+	async function handleAddBitacora() {
+		if (!selectedTramite || !nuevaBitTexto.trim()) return;
+		savingBitacora = true;
+		const res = await addTramiteBitacoraEntry(selectedTramite.id, {
+			canal: nuevaBitCanal,
+			direccion: 'interno',
+			autorNombre: currentUserLabel,
+			autorRol: 'admin',
+			texto: nuevaBitTexto.trim(),
+			esInterno: true
+		});
+		savingBitacora = false;
+		if (res.success && res.entry) {
+			if (firestoreStatus !== 'conectado') {
+				bitacoraEntries = [res.entry, ...bitacoraEntries];
+			}
+			nuevaBitTexto = '';
+			showToast('Registro guardado en bitácora');
+		} else {
+			showToast('No se pudo guardar en bitácora (revisar conexión)');
+		}
+	}
 
 	$: filteredTramites = tramites.filter((t) => {
 		if (!searchQuery.trim()) return true;
@@ -207,8 +442,120 @@
 		: CONFIG_DEFAULT_VENTA;
 
 	$: evaluacionActual = selectedTramite
-		? evaluarRequisitosTramite(configActual, selectedTramite)
+		? evaluarRequisitosTramite(configActual, selectedTramite, configMaestra)
 		: null;
+
+	$: honorarioActual = selectedTramite
+		? calcularHonorarioTramite(selectedTramite.financiero, configActual)
+		: { tipo: 'porcentaje' as const, monto: 0, porcentaje: 4, etiqueta: 'Comisión inmobiliaria (4%)' };
+
+	$: if (selectedTramite && selectedTramite.id !== lastFinSyncId) {
+		lastFinSyncId = selectedTramite.id;
+		const h = calcularHonorarioTramite(selectedTramite.financiero, configActual);
+		finTipoHonorario = h.tipo;
+		finPorcentaje = h.porcentaje || 4;
+		finHonorarioFijo = h.tipo === 'fijo' ? h.monto : 20000;
+	}
+
+	async function handleSavePasos(e: CustomEvent<{ pasos: PasoTramite[] }>) {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const nextPasos = e.detail.pasos;
+		patchLocalTramite(tId, (t) => ({
+			...t,
+			pasos: nextPasos,
+			updatedAt: Date.now()
+		}));
+		if (firestoreStatus === 'conectado') {
+			savingRuta = true;
+			await saveTramitePasos(tId, nextPasos);
+			savingRuta = false;
+		}
+		showToast('Ruta crítica actualizada');
+	}
+
+	async function handleSaveFechaBase(e: CustomEvent<{ fechaFirmaPromesa: string }>) {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const nuevaFecha = e.detail.fechaFirmaPromesa;
+		const pasosSinFechasFijas = (selectedTramite.pasos || []).map((p) =>
+			p.estado === 'completado'
+				? p
+				: { ...p, fechaInicio: undefined, fechaEstimada: undefined }
+		);
+		const tempExp = { ...selectedTramite, fechaFirmaPromesa: nuevaFecha, pasos: pasosSinFechasFijas };
+		const recalc = evaluarRequisitosTramite(configActual, tempExp, configMaestra).pasos;
+		patchLocalTramite(tId, (t) => ({
+			...t,
+			fechaFirmaPromesa: nuevaFecha,
+			pasos: recalc,
+			updatedAt: Date.now()
+		}));
+		if (firestoreStatus === 'conectado') {
+			savingRuta = true;
+			await saveTramiteFechaBase(tId, nuevaFecha, recalc);
+			savingRuta = false;
+		}
+		showToast('Fechas de ruta crítica recalculadas');
+	}
+
+	async function handleUpdateDocMeta(
+		e: CustomEvent<{ reqId: string; fechaEmisionDocumento?: string; observacion?: string }>
+	) {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const { reqId, fechaEmisionDocumento, observacion } = e.detail;
+		const prev = selectedTramite.controlChecklist?.[reqId] || { estado: 'pendiente' as EstadoControlSistema };
+		const registro = {
+			...prev,
+			...(fechaEmisionDocumento !== undefined ? { fechaEmisionDocumento } : {}),
+			...(observacion !== undefined ? { observacion } : {}),
+			actualizadoEn: new Date().toISOString().slice(0, 10)
+		};
+		patchLocalTramite(tId, (t) => ({
+			...t,
+			controlChecklist: {
+				...(t.controlChecklist || {}),
+				[reqId]: registro
+			},
+			updatedAt: Date.now()
+		}));
+		if (firestoreStatus === 'conectado') {
+			await updateChecklistControlState(tId, reqId, registro);
+		}
+		showToast('Fecha de emisión actualizada');
+	}
+
+	async function handleSaveHonorario() {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const precio = Number(selectedTramite.financiero?.precioPactado || 0);
+		const esFijo = finTipoHonorario === 'fijo';
+		const nextFin: TramiteExpediente['financiero'] = {
+			...selectedTramite.financiero,
+			tipoHonorario: finTipoHonorario,
+			honorarioFijo: esFijo ? Math.max(0, Number(finHonorarioFijo || 0)) : undefined,
+			porcentajeComisionInmobiliaria: esFijo ? 0 : Math.max(0, Number(finPorcentaje || 0)),
+			comisionInmobiliariaPactada: esFijo
+				? Math.max(0, Number(finHonorarioFijo || 0))
+				: Math.round(precio * (Math.max(0, Number(finPorcentaje || 0)) / 100))
+		};
+		patchLocalTramite(tId, (t) => ({
+			...t,
+			financiero: nextFin,
+			configuracion: {
+				...inferirConfiguracionDesdeExpediente(t),
+				esGestoriaHonorarioFijo: esFijo
+			},
+			updatedAt: Date.now()
+		}));
+		if (firestoreStatus === 'conectado') {
+			savingFinanciero = true;
+			await saveTramiteFinanciero(tId, nextFin, esFijo);
+			savingFinanciero = false;
+		}
+		showToast('Esquema de honorarios guardado');
+	}
 
 	$: currentUserLabel =
 		$userProfile?.displayName ||
@@ -225,7 +572,7 @@
 		const tId = selectedTramite.id;
 		const nextConfig = e.detail.config;
 		const desc = describeModalidad(nextConfig);
-		const prevEval = evaluarRequisitosTramite(nextConfig, selectedTramite);
+		const prevEval = evaluarRequisitosTramite(nextConfig, selectedTramite, configMaestra);
 
 		// Actualización reactiva instantánea
 		patchLocalTramite(tId, (t) => ({
@@ -254,7 +601,9 @@
 		if (!selectedTramite) return;
 		const tId = selectedTramite.id;
 		const { reqId, nuevoEstado, validadoPor } = e.detail;
+		const prev = selectedTramite.controlChecklist?.[reqId] || {};
 		const registro = {
+			...prev,
 			estado: nuevoEstado,
 			validadoPor,
 			actualizadoEn: new Date().toISOString().slice(0, 10)
@@ -274,6 +623,68 @@
 		if (firestoreStatus === 'conectado') {
 			await updateChecklistControlState(tId, reqId, registro);
 		}
+	}
+
+	function handleRequestUploadForReq(e: CustomEvent<{ reqId: string }>) {
+		uploadTargetReqId = e.detail.reqId;
+		activeTab = 'documentos';
+	}
+
+	async function handleConfirmIa(
+		e: CustomEvent<{
+			reqId: string;
+			iaDatosExtraidos?: Record<string, string>;
+			validadoPor: string;
+		}>
+	) {
+		if (!selectedTramite) return;
+		const tId = selectedTramite.id;
+		const { reqId, iaDatosExtraidos, validadoPor } = e.detail;
+		const prev = selectedTramite.controlChecklist?.[reqId] || {};
+		const registro = {
+			...prev,
+			estado: 'cotejado_admin' as EstadoControlSistema,
+			validadoPor,
+			actualizadoEn: new Date().toISOString().slice(0, 10)
+		};
+
+		const datosToCommit: Array<[string, string]> = [];
+		const currentDatos = selectedTramite.datosCapturados || {};
+		if (iaDatosExtraidos) {
+			for (const [k, v] of Object.entries(iaDatosExtraidos)) {
+				const cleanV = String(v || '').trim();
+				if (cleanV && !(currentDatos[k] && String(currentDatos[k]).trim())) {
+					datosToCommit.push([k, cleanV]);
+				}
+			}
+		}
+
+		patchLocalTramite(tId, (t) => {
+			const nextDatos = { ...(t.datosCapturados || {}) };
+			for (const [k, v] of datosToCommit) nextDatos[k] = v;
+			return {
+				...t,
+				datosCapturados: nextDatos,
+				controlChecklist: {
+					...(t.controlChecklist || {}),
+					[reqId]: registro
+				},
+				updatedAt: Date.now()
+			};
+		});
+
+		if (firestoreStatus === 'conectado') {
+			await updateChecklistControlState(tId, reqId, registro);
+			for (const [k, v] of datosToCommit) {
+				await saveCapturedDatum(tId, k, v, configActual);
+			}
+		}
+
+		showToast(
+			datosToCommit.length > 0
+				? `IA confirmada y ${datosToCommit.length} dato(s) guardado(s)`
+				: 'Documento detectado por IA confirmado'
+		);
 	}
 
 	async function handleSaveDato(e: CustomEvent<{ campoClave: string; valor: string }>) {
@@ -467,7 +878,12 @@
 				Motor de reglas en cascada por tipo de operación, financiamiento, estado civil y situación jurídica. Checkboxes controlados automáticamente por el sistema.
 			</p>
 			{#if firestoreWarning}
-				<div class="warning-strip">⚠️ {firestoreWarning}</div>
+				<div class="warning-strip">
+					⚠️ {firestoreWarning}
+					{#if !isSandbox}
+						<a href="/login" style="color: inherit; font-weight: 700; text-decoration: underline; margin-left: 0.4rem;">Ir a Login</a>
+					{/if}
+				</div>
 			{/if}
 		</div>
 
@@ -488,6 +904,12 @@
 			</button>
 		</div>
 	</header>
+
+	<TramitesHealthMonitor
+		{tramites}
+		canPoll={firestoreStatus === 'conectado'}
+		on:jobResolved={() => showToast('Cola de ingesta actualizada')}
+	/>
 
 	<!-- BARRA DE BÚSQUEDA Y MÉTRICAS -->
 	<div class="controls-bar">
@@ -535,7 +957,7 @@
 
 			<div class="tramites-cards-grid">
 				{#each filteredTramites as t (t.id)}
-					{@const m = getMetricasCard(t)}
+					{@const m = getMetricasCard(t, configMaestra)}
 					<button
 						type="button"
 						class="tramite-card"
@@ -602,6 +1024,11 @@
 								{formatCurrency(t.financiero?.precioPactado || t.financiero?.rentaMensual)}
 							</div>
 							<div class="card-action-hint">
+								{#if m.evalCard.resumen.pasosBloqueados > 0}
+									<span style="font-size:0.72rem;font-weight:700;padding:0.15rem 0.45rem;border-radius:999px;background:rgba(239,68,68,0.18);color:#f87171;margin-right:0.35rem;">
+										🚨 {m.evalCard.resumen.pasosBloqueados} bloq.
+									</span>
+								{/if}
 								<span>Ver expediente</span>
 								<span class="arrow">→</span>
 							</div>
@@ -664,6 +1091,23 @@
 					</div>
 
 					<div class="banner-actions-right">
+						<div style="display:flex;align-items:center;gap:0.4rem;flex-wrap:wrap;justify-content:flex-end;margin-bottom:0.45rem;">
+							<select
+								bind:value={reporteAudiencia}
+								title="Audiencia del reporte HTML informativo (sanitizado)"
+								style="padding:0.35rem 0.5rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);font-size:0.76rem;"
+							>
+								<option value="comprador">HTML: Comprador</option>
+								<option value="vendedor">HTML: Vendedor</option>
+								<option value="tercero">HTML: Notaría / Tercero</option>
+							</select>
+							<button type="button" class="btn-secondary-sm" on:click={handleDownloadInformativo}>
+								⬇️ HTML
+							</button>
+							<button type="button" class="btn-secondary-sm" on:click={handlePreviewInformativo}>
+								🖨️ Vista / PDF
+							</button>
+						</div>
 						{#if selectedTramite.contratoUrl}
 							<div class="download-action">
 								<a
@@ -702,6 +1146,26 @@
 						<span class="badge-alert">
 							{evaluacionActual.resumen.total - evaluacionActual.resumen.completados}
 						</span>
+					</button>
+					<button
+						class="tab-btn"
+						class:active={activeTab === 'ruta'}
+						on:click={() => (activeTab = 'ruta')}
+					>
+						📈 Ruta Crítica
+						{#if evaluacionActual.resumen.pasosBloqueados > 0}
+							<span class="badge-alert">🚨 {evaluacionActual.resumen.pasosBloqueados}</span>
+						{:else}
+							<span class="badge-info-tab">{evaluacionActual.resumen.porcentajePasos}%</span>
+						{/if}
+					</button>
+					<button
+						class="tab-btn"
+						class:active={activeTab === 'bitacora'}
+						on:click={() => (activeTab = 'bitacora')}
+					>
+						📝 Bitácora
+						<span class="badge-info-tab">{bitacoraEntries.length}</span>
 					</button>
 					<button
 						class="tab-btn"
@@ -766,7 +1230,104 @@
 							currentUserName={currentUserLabel}
 							on:toggleDoc={handleToggleDoc}
 							on:saveDato={handleSaveDato}
+							on:updateDocMeta={handleUpdateDocMeta}
+							on:confirmIa={handleConfirmIa}
+							on:requestUpload={handleRequestUploadForReq}
 						/>
+					{/if}
+
+					{#if activeTab === 'ruta'}
+						<RutaCriticaGantt
+							expediente={selectedTramite}
+							evaluacion={evaluacionActual}
+							saving={savingRuta}
+							on:savePasos={handleSavePasos}
+							on:saveFechaBase={handleSaveFechaBase}
+						/>
+					{/if}
+
+					{#if activeTab === 'bitacora'}
+						<div class="detail-card" transition:fade={{ duration: 150 }}>
+							<div class="card-title" style="flex-wrap:wrap;gap:0.5rem;">
+								<span>Bitácora Cronológica del Expediente ({bitacoraEntries.length})</span>
+								<div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
+									<button type="button" class="btn-secondary-sm" on:click={handleExportBitacoraPdf}>
+										🖨️ Exportar Bitácora PDF
+									</button>
+									<button
+										type="button"
+										class="btn-primary-sm"
+										disabled={exportingDocx}
+										on:click={handleExportBitacoraDocx}
+									>
+										{exportingDocx ? 'Generando...' : '📝 Descargar Word (.docx)'}
+									</button>
+								</div>
+							</div>
+
+							<div style="display:flex;gap:0.5rem;flex-wrap:wrap;margin-bottom:1rem;padding:0.75rem;border-radius:10px;background:var(--surface-1);border:1px solid var(--border);">
+								<select
+									bind:value={nuevaBitCanal}
+									style="padding:0.45rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-card);color:var(--text-1);font-size:0.82rem;"
+								>
+									<option value="manual">📝 Nota / Llamada</option>
+									<option value="whatsapp">💬 WhatsApp</option>
+									<option value="gmail">✉️ Correo</option>
+								</select>
+								<input
+									type="text"
+									placeholder="Registrar llamada, acuerdo o seguimiento del trámite..."
+									bind:value={nuevaBitTexto}
+									on:keydown={(e) => {
+										if (e.key === 'Enter') handleAddBitacora();
+									}}
+									style="flex:1;min-width:220px;padding:0.45rem 0.65rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-card);color:var(--text-1);font-size:0.84rem;"
+								/>
+								<button
+									type="button"
+									class="btn-primary-sm"
+									disabled={savingBitacora || !nuevaBitTexto.trim()}
+									on:click={handleAddBitacora}
+								>
+									{savingBitacora ? 'Guardando...' : '➕ Agregar'}
+								</button>
+							</div>
+
+							{#if bitacoraEntries.length > 0}
+								<div style="display:flex;flex-direction:column;gap:0.55rem;">
+									{#each bitacoraEntries as entry (entry.id)}
+										<div style="padding:0.7rem 0.9rem;border-radius:10px;background:var(--surface-1);border:1px solid var(--border);">
+											<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.25rem;">
+												<div style="display:flex;align-items:center;gap:0.45rem;">
+													<span style="font-size:0.7rem;font-weight:800;text-transform:uppercase;padding:0.15rem 0.45rem;border-radius:999px;background:rgba(56,189,248,0.16);color:#38bdf8;">
+														{entry.canal}
+													</span>
+													<strong style="font-size:0.84rem;color:var(--text-1);">{entry.autorNombre}</strong>
+												</div>
+												<span style="font-size:0.74rem;color:var(--text-muted);">
+													{(entry.fechaIso || '').slice(0, 16).replace('T', ' ')}
+												</span>
+											</div>
+											<p style="margin:0;font-size:0.85rem;color:var(--text-1);white-space:pre-wrap;">{entry.texto}</p>
+											{#if entry.driveWebViewLink}
+												<a
+													href={entry.driveWebViewLink}
+													target="_blank"
+													rel="noopener noreferrer"
+													style="display:inline-block;margin-top:0.3rem;font-size:0.76rem;color:#38bdf8;text-decoration:underline;"
+												>
+													📎 Ver archivo en Drive: {entry.archivoNombre || 'Abrir'}
+												</a>
+											{/if}
+										</div>
+									{/each}
+								</div>
+							{:else}
+								<div class="empty-vault">
+									Aún no hay registros en la bitácora de este expediente. Agrega el primer acuerdo arriba o exporta cuando tengas movimientos.
+								</div>
+							{/if}
+						</div>
 					{/if}
 
 					{#if activeTab === 'configurador'}
@@ -957,6 +1518,105 @@
 									</div>
 								{/if}
 							</div>
+
+							<!-- DIRECTORIO DE INTERVINIENTES Y TERCEROS -->
+							<div class="detail-card full-width">
+								<div class="card-title">
+									<span>Directorio de Intervinientes y Terceros ({(selectedTramite.intervinientes || []).length})</span>
+									<span class="badge-status-blue">Índices WA / Gmail activos</span>
+								</div>
+
+								{#if (selectedTramite.intervinientes || []).length > 0}
+									<div class="inv-list" style="display:flex;flex-direction:column;gap:0.45rem;margin-bottom:0.9rem;">
+										{#each selectedTramite.intervinientes || [] as inv (inv.id)}
+											<div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;padding:0.55rem 0.75rem;border-radius:8px;background:var(--surface-1);border:1px solid var(--border);">
+												<div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+													<span style="font-size:0.72rem;font-weight:700;padding:0.18rem 0.5rem;border-radius:999px;background:rgba(56,189,248,0.16);color:#38bdf8;">
+														{LABELS_ROL_INTERVINIENTE[inv.rol] || inv.rol}
+													</span>
+													<strong style="font-size:0.86rem;">{inv.nombre}</strong>
+													{#if inv.telefono}
+														<span class="code-span" style="font-size:0.76rem;">📞 {inv.telefono}</span>
+													{/if}
+													{#if inv.email}
+														<span class="code-span" style="font-size:0.76rem;">✉️ {inv.email}</span>
+													{/if}
+												</div>
+												<div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+													{#if inv.telefono}
+														<button
+															type="button"
+															class="btn-primary-sm"
+															style="background:rgba(37,211,102,0.16);color:#4ade80;border:1px solid rgba(37,211,102,0.38);"
+															on:click={() => openWhatsAppModal(inv)}
+														>
+															💬 WhatsApp
+														</button>
+													{/if}
+													{#if !inv.esPrincipal}
+														<button
+															type="button"
+															class="btn-danger-sm"
+															disabled={savingIntervinientes}
+															on:click={() => handleRemoveInterviniente(inv.id)}
+														>
+															Quitar
+														</button>
+													{:else}
+														<span style="font-size:0.72rem;color:var(--text-muted);">Principal (SSOT)</span>
+													{/if}
+												</div>
+											</div>
+										{/each}
+									</div>
+								{/if}
+
+								<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:0.5rem;padding-top:0.6rem;border-top:1px solid var(--border);">
+									<select bind:value={nuevoInvRol} style="padding:0.45rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);">
+										{#each ROLES_TERCEROS as r}
+											<option value={r}>{LABELS_ROL_INTERVINIENTE[r]}</option>
+										{/each}
+									</select>
+									{#if ($contactsStore || []).length > 0}
+										<select
+											value={nuevoInvContactId}
+											on:change={(e) => onSelectIntervinienteContact(e.currentTarget.value)}
+											style="padding:0.45rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);"
+										>
+											<option value="">-- Vincular contacto CRM --</option>
+											{#each $contactsStore.slice(0, 80) as c}
+												<option value={c.id}>{c.name} {c.lastname} ({c.telephon || 'sin tel'})</option>
+											{/each}
+										</select>
+									{/if}
+									<input
+										type="text"
+										placeholder="Nombre (ej. Lic. Berenice Peña)"
+										bind:value={nuevoInvNombre}
+										style="padding:0.45rem 0.6rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);"
+									/>
+									<input
+										type="text"
+										placeholder="Teléfono (10 dígitos)"
+										bind:value={nuevoInvTelefono}
+										style="padding:0.45rem 0.6rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);"
+									/>
+									<input
+										type="email"
+										placeholder="Correo electrónico"
+										bind:value={nuevoInvEmail}
+										style="padding:0.45rem 0.6rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);"
+									/>
+									<button
+										type="button"
+										class="btn-primary-sm"
+										disabled={savingIntervinientes || !nuevoInvNombre.trim()}
+										on:click={handleAddInterviniente}
+									>
+										➕ Agregar tercero
+									</button>
+								</div>
+							</div>
 						</div>
 					{/if}
 
@@ -1003,24 +1663,80 @@
 									<div class="card-title">
 										<span>Condiciones Comerciales Match Home</span>
 										<span class="badge-status-green">
-											Pacto {selectedTramite.financiero?.porcentajeComisionInmobiliaria || 4}% • 50/50
+											{#if honorarioActual.tipo === 'fijo'}
+												Gestoría · Honorario Fijo
+											{:else}
+												Pacto {honorarioActual.porcentaje}% • 50/50
+											{/if}
 										</span>
 									</div>
 									<div class="grid-2-cols">
 										<div class="commission-box">
 											<div class="box-head">
-												Comisión Inmobiliaria ({selectedTramite.financiero?.porcentajeComisionInmobiliaria || 4}%)
+												{honorarioActual.etiqueta}
 											</div>
 											<div class="box-number">
-												{formatCurrency(selectedTramite.financiero?.comisionInmobiliariaPactada)}
+												{formatCurrency(honorarioActual.monto)}
 											</div>
-											<p class="box-desc">Honorarios sobre precio total al momento de la escritura.</p>
+											<p class="box-desc">
+												{#if honorarioActual.tipo === 'fijo'}
+													Honorario fijo pactado por gestoría notarial/hipotecaria (sin % sobre el precio).
+												{:else}
+													Honorarios sobre precio total al momento de la escritura.
+												{/if}
+											</p>
 										</div>
 										<div class="commission-box">
 											<div class="box-head">Pena Convencional</div>
 											<div class="box-number">50% Afectado / 50% Inmobiliaria</div>
 											<p class="box-desc">Reparto equitativo de pena ante revocación injustificada.</p>
 										</div>
+									</div>
+
+									<div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:flex-end;margin-top:0.85rem;padding-top:0.75rem;border-top:1px solid var(--border);">
+										<div style="display:flex;flex-direction:column;gap:0.2rem;">
+											<label for="fin-tipo" style="font-size:0.72rem;color:var(--text-muted);font-weight:600;">Tipo de Honorario</label>
+											<select
+												id="fin-tipo"
+												bind:value={finTipoHonorario}
+												style="padding:0.4rem 0.55rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);font-size:0.82rem;"
+											>
+												<option value="porcentaje">Comisión Porcentual (%)</option>
+												<option value="fijo">Honorario Fijo ($ MXN — Gestoría)</option>
+											</select>
+										</div>
+										{#if finTipoHonorario === 'fijo'}
+											<div style="display:flex;flex-direction:column;gap:0.2rem;">
+												<label for="fin-fijo" style="font-size:0.72rem;color:var(--text-muted);font-weight:600;">Monto Fijo ($ MXN)</label>
+												<input
+													id="fin-fijo"
+													type="number"
+													min="0"
+													bind:value={finHonorarioFijo}
+													style="padding:0.4rem 0.55rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);font-size:0.82rem;width:150px;"
+												/>
+											</div>
+										{:else}
+											<div style="display:flex;flex-direction:column;gap:0.2rem;">
+												<label for="fin-pct" style="font-size:0.72rem;color:var(--text-muted);font-weight:600;">Porcentaje (%)</label>
+												<input
+													id="fin-pct"
+													type="number"
+													min="0"
+													step="0.5"
+													bind:value={finPorcentaje}
+													style="padding:0.4rem 0.55rem;border-radius:8px;border:1px solid var(--border);background:var(--surface-1);color:var(--text-1);font-size:0.82rem;width:100px;"
+												/>
+											</div>
+										{/if}
+										<button
+											type="button"
+											class="btn-primary-sm"
+											disabled={savingFinanciero}
+											on:click={handleSaveHonorario}
+										>
+											💾 Guardar esquema
+										</button>
 									</div>
 								</div>
 							{/if}
@@ -1034,10 +1750,15 @@
 								<span class="vault-count">{selectedTramite.documentos?.length || 0} archivos indexados</span>
 							</div>
 
-							<div class="stage2-roadmap-box">
-								<span>🚀 Etapa 2 Programada:</span>
-								Subida directa de PDFs/fotos desde cada casilla hacia Firebase Storage con auditoría automática mediante Gemini IA y marcado automático del checklist.
-							</div>
+							<BovedaUploadPanel
+								expediente={selectedTramite}
+								requisitosDocs={evaluacionActual.requisitos.filter((r) => r.tipo === 'documento')}
+								preselectedReqId={uploadTargetReqId}
+								on:uploaded={(ev) => {
+									uploadTargetReqId = '';
+									showToast(`Archivo archivado en Drive: ${ev.detail.driveFileName}`);
+								}}
+							/>
 
 							{#if selectedTramite.documentos && selectedTramite.documentos.length > 0}
 								<div class="vault-grid">
@@ -1053,11 +1774,12 @@
 											<div class="doc-actions">
 												<a
 													href={docItem.url || `/tramites/${encodeURIComponent(selectedTramite.folderName)}/${encodeURIComponent(docItem.nombre)}`}
-													download={docItem.nombre}
+													download={docItem.url?.includes('drive.google.com') ? undefined : docItem.nombre}
 													class="btn-download-sm"
 													target="_blank"
+													rel="noopener noreferrer"
 												>
-													⬇️ Descargar
+													{docItem.url?.includes('drive.google.com') ? '📂 Abrir Drive' : '⬇️ Descargar'}
 												</a>
 											</div>
 										</div>
@@ -1065,7 +1787,7 @@
 								</div>
 							{:else}
 								<div class="empty-vault">
-									Aún no hay archivos cargados en este expediente. Usa la pestaña <strong>Checklist Controlado</strong> para gestionar los requisitos por WhatsApp.
+									Aún no hay archivos cargados en este expediente. Usa el panel de arriba para subir PDFs o fotos convertidas a PDF Carta.
 								</div>
 							{/if}
 						</div>
@@ -1080,6 +1802,7 @@
 <NuevoTramiteModal
 	open={modalNuevoOpen}
 	saving={creatingTramite}
+	{configMaestra}
 	on:close={() => (modalNuevoOpen = false)}
 	on:submit={handleCreateTramite}
 />
@@ -1091,6 +1814,28 @@
 	on:close={() => (modalConfigMaestraOpen = false)}
 	on:save={handleSaveConfigMaestra}
 	on:resetSeed={handleResetConfigMaestra}
+/>
+
+<TramiteWhatsAppModal
+	open={waModalOpen}
+	tramite={selectedTramite}
+	interviniente={waModalInterviniente}
+	requisitosPendientes={evaluacionActual
+		? evaluacionActual.requisitos
+				.filter((r) => !r.completado && !r.noAplica)
+				.map((r) => ({ concepto: r.concepto, parte: r.parte }))
+		: []}
+	on:close={() => {
+		waModalOpen = false;
+		waModalInterviniente = null;
+	}}
+	on:sent={(e) => {
+		showToast(
+			e.detail.delivery === 'zernio_api'
+				? 'WhatsApp enviado vía Zernio y registrado en Bitácora'
+				: 'Envío manual registrado en Bitácora'
+		);
+	}}
 />
 
 <style>
@@ -2062,21 +2807,6 @@
 		justify-content: space-between;
 		align-items: center;
 		margin-bottom: 0.85rem;
-	}
-
-	.stage2-roadmap-box {
-		padding: 0.75rem 0.95rem;
-		border-radius: 8px;
-		border: 1px dashed rgba(99, 102, 241, 0.45);
-		background: rgba(99, 102, 241, 0.06);
-		font-size: 0.8rem;
-		color: var(--text-muted);
-		margin-bottom: 1rem;
-	}
-
-	.stage2-roadmap-box span {
-		color: #818cf8;
-		font-weight: 700;
 	}
 
 	.vault-grid {
