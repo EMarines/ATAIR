@@ -322,15 +322,20 @@ export interface CrearTramitePayload {
 	configuracion: ConfiguracionTramite;
 	compradorNombre: string;
 	compradorTelefono: string;
+	compradorEmail?: string;
 	compradorContactId?: string;
 	vendedorNombre: string;
 	vendedorTelefono: string;
+	vendedorEmail?: string;
 	vendedorContactId?: string;
 	propertyId?: string;
 	calle: string;
 	numeroOficial: string;
 	colonia: string;
+	codigoPostal?: string;
 	ciudad: string;
+	superficieTerrenoM2?: number;
+	superficieConstruccionM2?: number;
 	precioORenta: number;
 }
 
@@ -362,7 +367,12 @@ export async function createNewTramite(
 		datosCapturados: {
 			compradorNombre: payload.compradorNombre.trim(),
 			compradorTelefono: payload.compradorTelefono.trim(),
+			...(payload.compradorEmail?.trim() ? { compradorEmail: payload.compradorEmail.trim() } : {}),
 			vendedorNombre: payload.vendedorNombre.trim(),
+			...(payload.vendedorTelefono?.trim()
+				? { vendedorTelefono: payload.vendedorTelefono.trim() }
+				: {}),
+			...(payload.vendedorEmail?.trim() ? { vendedorEmail: payload.vendedorEmail.trim() } : {}),
 			precioORentaPactado: payload.precioORenta > 0 ? String(payload.precioORenta) : ''
 		},
 		controlChecklist: {},
@@ -371,13 +381,13 @@ export async function createNewTramite(
 			numeroEscritura: '',
 			numeroOficial: payload.numeroOficial.trim(),
 			colonia: payload.colonia.trim() || 'Chihuahua',
-			codigoPostal: '',
+			codigoPostal: (payload.codigoPostal || '').trim(),
 			ciudad: payload.ciudad.trim() || 'Chihuahua',
 			estado: 'Chihuahua',
 			claveCatastral: '',
 			folioReal: '',
-			superficieTerrenoM2: 0,
-			superficieConstruccionM2: 0,
+			superficieTerrenoM2: Number(payload.superficieTerrenoM2) || 0,
+			superficieConstruccionM2: Number(payload.superficieConstruccionM2) || 0,
 			antecedentePropiedad: {
 				tipoActo: payload.configuracion.origenInmueble,
 				numeroEscritura: '',
@@ -399,12 +409,14 @@ export async function createNewTramite(
 				nombre: payload.vendedorNombre.trim() || 'Propietario por definir',
 				nombreEnEscritura: '',
 				estadoCivil: payload.configuracion.vendedor.estadoCivil,
-				telefono: payload.vendedorTelefono.trim()
+				telefono: payload.vendedorTelefono.trim(),
+				email: (payload.vendedorEmail || '').trim()
 			},
 			compradorTitular: {
 				contactId: payload.compradorContactId,
 				nombre: payload.compradorNombre.trim() || 'Prospecto por definir',
-				telefono: payload.compradorTelefono.trim()
+				telefono: payload.compradorTelefono.trim(),
+				email: (payload.compradorEmail || '').trim()
 			}
 		},
 		financiero: {

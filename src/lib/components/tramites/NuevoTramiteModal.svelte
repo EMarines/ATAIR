@@ -4,13 +4,21 @@
 	import { contactsStore, propertiesStore } from '$lib/stores/dataStore';
 	import {
 		CONFIG_DEFAULT_VENTA,
-		evaluarRequisitosTramite,
-		sanitizeDriveFolderName
+		evaluarRequisitosTramite
 	} from '$lib/tramites/motorRequisitos';
+	import {
+		buildAutoFolderName,
+		extractPropertyAutofill,
+		filterCrmContacts,
+		filterCrmProperties,
+		getPropertyDisplayLocation,
+		MIN_CRM_SEARCH_CHARS
+	} from '$lib/tramites/nuevoTramiteUtils';
 	import type {
 		ConfiguracionMaestraTramites,
 		ConfiguracionTramite
 	} from '$lib/tramites/tramiteTypes';
+	import type { Contact, Property } from '$lib/types';
 	import type { CrearTramitePayload } from '$lib/tramites/tramiteService';
 	import ConfiguradorParametrico from './ConfiguradorParametrico.svelte';
 
@@ -23,126 +31,194 @@
 		submit: CrearTramitePayload;
 	}>();
 
+	let wasOpen = false;
 	let config: ConfiguracionTramite = {
 		...CONFIG_DEFAULT_VENTA,
 		comprador: { ...CONFIG_DEFAULT_VENTA.comprador },
 		vendedor: { ...CONFIG_DEFAULT_VENTA.vendedor }
 	};
 
-	let folderName = '';
-	let folderManuallyEdited = false;
-
 	let buyerSearch = '';
 	let selectedBuyerId = '';
 	let compradorNombre = '';
 	let compradorTelefono = '';
+	let compradorEmail = '';
 
 	let sellerSearch = '';
 	let selectedSellerId = '';
 	let vendedorNombre = '';
 	let vendedorTelefono = '';
+	let vendedorEmail = '';
 
 	let propSearch = '';
 	let selectedPropertyId = '';
+	let selectedPropertyTitle = '';
 	let calle = '';
 	let numeroOficial = '';
 	let colonia = '';
+	let codigoPostal = '';
 	let ciudad = 'Chihuahua';
 	let precioORenta = 0;
+	let superficieTerrenoM2 = 0;
+	let superficieConstruccionM2 = 0;
 
-	$: buyerMatches = ($contactsStore || [])
-		.filter((c) => {
-			if (!buyerSearch.trim()) return true;
-			const full = `${c.name} ${c.lastname} ${c.telephon}`.toLowerCase();
-			return full.includes(buyerSearch.toLowerCase());
-		})
-		.slice(0, 30);
+	function resetForm() {
+		config = {
+			...CONFIG_DEFAULT_VENTA,
+			comprador: { ...CONFIG_DEFAULT_VENTA.comprador },
+			vendedor: { ...CONFIG_DEFAULT_VENTA.vendedor }
+		};
+		buyerSearch = '';
+		selectedBuyerId = '';
+		compradorNombre = '';
+		compradorTelefono = '';
+		compradorEmail = '';
 
-	$: sellerMatches = ($contactsStore || [])
-		.filter((c) => {
-			if (!sellerSearch.trim()) return true;
-			const full = `${c.name} ${c.lastname} ${c.telephon}`.toLowerCase();
-			return full.includes(sellerSearch.toLowerCase());
-		})
-		.slice(0, 30);
+		sellerSearch = '';
+		selectedSellerId = '';
+		vendedorNombre = '';
+		vendedorTelefono = '';
+		vendedorEmail = '';
 
-	function extractLocationName(loc: unknown): string {
-		if (typeof loc === 'string') return loc;
-		if (loc && typeof loc === 'object' && 'name' in loc) {
-			return String((loc as { name?: unknown }).name || '');
-		}
-		return '';
+		propSearch = '';
+		selectedPropertyId = '';
+		selectedPropertyTitle = '';
+		calle = '';
+		numeroOficial = '';
+		colonia = '';
+		codigoPostal = '';
+		ciudad = 'Chihuahua';
+		precioORenta = 0;
+		superficieTerrenoM2 = 0;
+		superficieConstruccionM2 = 0;
 	}
 
-	$: propMatches = ($propertiesStore || [])
-		.filter((p) => {
-			if (!propSearch.trim()) return true;
-			const locName = extractLocationName(p.location);
-			const txt = `${p.title || ''} ${locName} ${p.neighborhood || ''}`.toLowerCase();
-			return txt.includes(propSearch.toLowerCase());
-		})
-		.slice(0, 30);
-
-	function autoSuggestFolder() {
-		if (folderManuallyEdited) return;
-		const compPart = compradorNombre.trim().split(/\s+/).slice(-1)[0] || '';
-		const vendPart = vendedorNombre.trim().split(/\s+/).slice(-1)[0] || '';
-		if (compPart && vendPart) {
-			folderName = `${compPart} - ${vendPart}`;
-		} else if (compPart || vendPart) {
-			folderName = compPart || vendPart;
-		}
+	$: if (open && !wasOpen) {
+		wasOpen = true;
+		resetForm();
+	} else if (!open && wasOpen) {
+		wasOpen = false;
 	}
 
-	function onSelectBuyerContact(id: string) {
-		selectedBuyerId = id;
-		const c = ($contactsStore || []).find((x) => x.id === id);
-		if (!c) return;
+	$: selectedBuyer = selectedBuyerId
+		? (($contactsStore || []).find((x) => x.id === selectedBuyerId) as Contact | undefined) || null
+		: null;
+	$: selectedSeller = selectedSellerId
+		? (($contactsStore || []).find((x) => x.id === selectedSellerId) as Contact | undefined) || null
+		: null;
+	$: selectedProperty = selectedPropertyId
+		? (($propertiesStore || []).find(
+				(x) => (x.docId || x.id || x.public_id) === selectedPropertyId
+			) as Property | undefined) || null
+		: null;
+
+	// Carpeta 100% automática: Apellido Comprador - Apellido Vendedor
+	$: folderName = buildAutoFolderName(selectedBuyer, selectedSeller);
+
+	$: buyerSearchState = filterCrmContacts($contactsStore || [], buyerSearch, 10);
+	$: sellerSearchState = filterCrmContacts($contactsStore || [], sellerSearch, 10);
+	$: propSearchState = filterCrmProperties($propertiesStore || [], propSearch, 10);
+
+	$: missingItems = [
+		!selectedBuyer ? (config.tipoOperacion === 'arrendamiento' ? 'Arrendatario' : 'Comprador') : null,
+		!selectedSeller ? (config.tipoOperacion === 'arrendamiento' ? 'Arrendador' : 'Vendedor') : null,
+		!selectedProperty ? 'Inmueble' : null
+	].filter((x): x is string => Boolean(x));
+
+	$: canSubmit = Boolean(selectedBuyer && selectedSeller && selectedProperty && folderName && !saving);
+
+	function onSelectBuyerContact(c: Contact) {
+		if (!c.id) return;
+		selectedBuyerId = c.id;
+		buyerSearch = '';
 		compradorNombre = `${c.name || ''} ${c.lastname || ''}`.trim();
-		compradorTelefono = c.telephon || '';
-		autoSuggestFolder();
+		compradorTelefono = String(c.telephon || '').trim();
+		compradorEmail = String(c.email || '').trim();
 	}
 
-	function onSelectSellerContact(id: string) {
-		selectedSellerId = id;
-		const c = ($contactsStore || []).find((x) => x.id === id);
-		if (!c) return;
+	function clearBuyer() {
+		selectedBuyerId = '';
+		buyerSearch = '';
+		compradorNombre = '';
+		compradorTelefono = '';
+		compradorEmail = '';
+	}
+
+	function onSelectSellerContact(c: Contact) {
+		if (!c.id) return;
+		selectedSellerId = c.id;
+		sellerSearch = '';
 		vendedorNombre = `${c.name || ''} ${c.lastname || ''}`.trim();
-		vendedorTelefono = c.telephon || '';
-		autoSuggestFolder();
+		vendedorTelefono = String(c.telephon || '').trim();
+		vendedorEmail = String(c.email || '').trim();
 	}
 
-	function onSelectProperty(id: string) {
-		selectedPropertyId = id;
-		const p = ($propertiesStore || []).find((x) => (x.docId || x.id || x.public_id) === id);
-		if (!p) return;
-		calle = extractLocationName(p.location) || p.title || '';
-		colonia = p.neighborhood || '';
-		if (typeof p.price === 'number' && p.price > 0) {
-			precioORenta = p.price;
+	function clearSeller() {
+		selectedSellerId = '';
+		sellerSearch = '';
+		vendedorNombre = '';
+		vendedorTelefono = '';
+		vendedorEmail = '';
+	}
+
+	function onSelectProperty(p: Property) {
+		const data = extractPropertyAutofill(p);
+		selectedPropertyId = data.propertyId;
+		selectedPropertyTitle = data.clave ? `${data.clave} · ${data.title || data.colonia}` : data.title || data.colonia;
+		propSearch = '';
+		calle = data.calle;
+		numeroOficial = data.numeroOficial;
+		colonia = data.colonia;
+		codigoPostal = data.codigoPostal;
+		ciudad = data.ciudad;
+		precioORenta = data.precioORenta;
+		superficieTerrenoM2 = data.superficieTerrenoM2;
+		superficieConstruccionM2 = data.superficieConstruccionM2;
+	}
+
+	function clearProperty() {
+		selectedPropertyId = '';
+		selectedPropertyTitle = '';
+		propSearch = '';
+		calle = '';
+		numeroOficial = '';
+		colonia = '';
+		codigoPostal = '';
+		ciudad = 'Chihuahua';
+		precioORenta = 0;
+		superficieTerrenoM2 = 0;
+		superficieConstruccionM2 = 0;
+	}
+
+	function handleKeydown(e: KeyboardEvent) {
+		if (open && e.key === 'Escape') {
+			dispatch('close');
 		}
 	}
 
 	function handleSubmit() {
-		if (!compradorNombre.trim() || !vendedorNombre.trim()) {
+		if (!selectedBuyer || !selectedSeller || !selectedProperty || !folderName) {
 			return;
 		}
 		dispatch('submit', {
-			folderName: sanitizeDriveFolderName(
-				folderName.trim() || `${compradorNombre.split(' ')[0]} - ${vendedorNombre.split(' ')[0]}`
-			),
+			folderName,
 			configuracion: config,
 			compradorNombre,
 			compradorTelefono,
-			compradorContactId: selectedBuyerId || undefined,
+			compradorEmail,
+			compradorContactId: selectedBuyerId,
 			vendedorNombre,
 			vendedorTelefono,
-			vendedorContactId: selectedSellerId || undefined,
-			propertyId: selectedPropertyId || undefined,
+			vendedorEmail,
+			vendedorContactId: selectedSellerId,
+			propertyId: selectedPropertyId,
 			calle,
 			numeroOficial,
 			colonia,
+			codigoPostal,
 			ciudad,
+			superficieTerrenoM2: Number(superficieTerrenoM2) || 0,
+			superficieConstruccionM2: Number(superficieConstruccionM2) || 0,
 			precioORenta: Number(precioORenta) || 0
 		});
 	}
@@ -150,17 +226,25 @@
 	$: previewEval = evaluarRequisitosTramite(config, null, configMaestra);
 </script>
 
+<svelte:window on:keydown={handleKeydown} />
+
 {#if open}
-	<!-- svelte-ignore a11y-click-events-have-key-events -->
-	<!-- svelte-ignore a11y-no-static-element-interactions -->
-	<div class="modal-backdrop" transition:fade={{ duration: 150 }} on:click={() => dispatch('close')}>
-		<div class="modal-card" on:click|stopPropagation>
+	<div
+		class="modal-backdrop"
+		role="dialog"
+		aria-modal="true"
+		aria-labelledby="nuevo-tramite-title"
+		transition:fade={{ duration: 150 }}
+	>
+		<div class="modal-card">
 			<div class="modal-header">
 				<div>
 					<span class="modal-tag">Expediente Paramétrico Firestore</span>
-					<h2>➕ Nuevo Trámite / Contrato Inmobiliario</h2>
+					<h2 id="nuevo-tramite-title">➕ Nuevo Trámite / Contrato Inmobiliario</h2>
 				</div>
-				<button class="btn-close" on:click={() => dispatch('close')}>✕</button>
+				<button type="button" class="btn-close" aria-label="Cerrar modal" on:click={() => dispatch('close')}>
+					✕
+				</button>
 			</div>
 
 			<div class="modal-body">
@@ -184,19 +268,24 @@
 					on:change={(e) => (config = e.detail.config)}
 				/>
 
-				<!-- IDENTIFICACIÓN DE LAS PARTES E INMUEBLE -->
+				<!-- IDENTIFICACIÓN DE LAS PARTES E INMUEBLE (SSOT CRM) -->
 				<div class="modal-section">
-					<h3>Datos Base del Expediente (Vincular CRM o Capturar)</h3>
+					<h3>Datos Base del Expediente (Obligatorio vincular desde CRM ATAIR)</h3>
 
+					<!-- CARPETA AUTOMÁTICA SOLO LECTURA -->
 					<div class="form-row">
 						<div class="form-field full">
-							<label for="nuevo-folder">Nombre de Carpeta / Expediente</label>
+							<div class="label-row">
+								<label for="nuevo-folder">Nombre de Carpeta / Expediente</label>
+								<span class="auto-badge">🔒 Automático (Apellido Comprador - Apellido Vendedor)</span>
+							</div>
 							<input
 								id="nuevo-folder"
 								type="text"
-								bind:value={folderName}
-								on:input={() => (folderManuallyEdited = true)}
-								placeholder="Ej. Pérez - García (se sugiere automático con apellidos)"
+								readonly
+								class="readonly-input"
+								value={folderName}
+								placeholder="Se generará automáticamente al elegir Comprador y Vendedor del CRM"
 							/>
 						</div>
 					</div>
@@ -206,162 +295,336 @@
 						<div class="party-box">
 							<div class="party-box-title">
 								🛒 {config.tipoOperacion === 'arrendamiento' ? 'Arrendatario (Inquilino)' : 'Comprador'}
+								<span class="req-pill">CRM</span>
 							</div>
-							{#if ($contactsStore || []).length > 0}
+
+							{#if !selectedBuyer}
 								<div class="crm-picker">
 									<input
 										type="text"
-										placeholder="Filtrar contacto en ATAIR..."
+										placeholder="Buscar en CRM (mín. {MIN_CRM_SEARCH_CHARS} letras, tel o correo)..."
 										bind:value={buyerSearch}
 									/>
-									<select
-										value={selectedBuyerId}
-										on:change={(e) => onSelectBuyerContact(e.currentTarget.value)}
-									>
-										<option value="">-- Vincular contacto del CRM (opcional) --</option>
-										{#each buyerMatches as c}
-											<option value={c.id}>{c.name} {c.lastname} ({c.telephon || 'sin tel'})</option>
-										{/each}
-									</select>
+
+									{#if !buyerSearchState.active}
+										<div class="search-hint">
+											Escribe al menos {MIN_CRM_SEARCH_CHARS} caracteres para buscar en el CRM.
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="inline-cta">
+												➕ Alta de Contacto ↗
+											</a>
+										</div>
+									{:else if buyerSearchState.results.length > 0}
+										<div class="search-results">
+											{#each buyerSearchState.results as c (c.id)}
+												<button
+													type="button"
+													class="search-result-item"
+													on:click={() => onSelectBuyerContact(c)}
+												>
+													<strong>{c.name} {c.lastname}</strong>
+													<span class="result-meta">
+														📞 {c.telephon || 'Sin tel'} · ✉️ {c.email || 'Sin correo'}
+													</span>
+												</button>
+											{/each}
+										</div>
+										<div class="search-foot">
+											<span>¿No es ninguno?</span>
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="inline-cta">
+												➕ Ir a Alta de Contacto ↗
+											</a>
+										</div>
+									{:else}
+										<div class="empty-match">
+											<p>No encontramos ningún contacto con “{buyerSearch.trim()}”.</p>
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="btn-alta">
+												➕ Ir a Alta de Contacto ↗
+											</a>
+											<small>Se abre en nueva pestaña; al guardarlo aparecerá aquí automáticamente sin perder tu avance.</small>
+										</div>
+									{/if}
+								</div>
+							{:else}
+								<div class="selected-chip">
+									<div class="chip-info">
+										<span class="chip-tag">✓ Vinculado al CRM</span>
+										<strong>{compradorNombre}</strong>
+									</div>
+									<button type="button" class="btn-change" on:click={clearBuyer}>Cambiar</button>
+								</div>
+
+								{#if !selectedBuyer.telephon?.trim() || !selectedBuyer.email?.trim()}
+									<div class="missing-contact-warn">
+										<span>
+											⚠️ Ficha incompleta ({!selectedBuyer.telephon?.trim() ? 'sin teléfono' : ''}{!selectedBuyer.telephon?.trim() && !selectedBuyer.email?.trim() ? ' y ' : ''}{!selectedBuyer.email?.trim() ? 'sin correo' : ''}).
+										</span>
+										<a
+											href={`/contact/${selectedBuyer.id}`}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="inline-cta"
+										>
+											✏️ Completar ficha en CRM ↗
+										</a>
+									</div>
+								{/if}
+
+								<div class="form-field">
+									<label for="comp-nom">Nombre completo</label>
+									<input id="comp-nom" type="text" readonly class="readonly-input" value={compradorNombre} />
+								</div>
+								<div class="form-field">
+									<label for="comp-tel">Teléfono / WhatsApp</label>
+									<input
+										id="comp-tel"
+										type="text"
+										bind:value={compradorTelefono}
+										placeholder="Ej. 614 123 4567"
+									/>
+								</div>
+								<div class="form-field">
+									<label for="comp-mail">Correo electrónico</label>
+									<input
+										id="comp-mail"
+										type="email"
+										bind:value={compradorEmail}
+										placeholder="correo@ejemplo.com"
+									/>
 								</div>
 							{/if}
-							<div class="form-field">
-								<label for="comp-nom">Nombre completo *</label>
-								<input
-									id="comp-nom"
-									type="text"
-									bind:value={compradorNombre}
-									on:input={autoSuggestFolder}
-									placeholder="Nombre(s) y Apellidos"
-								/>
-							</div>
-							<div class="form-field">
-								<label for="comp-tel">Teléfono / WhatsApp</label>
-								<input
-									id="comp-tel"
-									type="text"
-									bind:value={compradorTelefono}
-									placeholder="Ej. 614 123 4567"
-								/>
-							</div>
 						</div>
 
 						<!-- VENDEDOR / ARRENDADOR -->
 						<div class="party-box">
 							<div class="party-box-title">
 								🏷️ {config.tipoOperacion === 'arrendamiento' ? 'Arrendador (Propietario)' : 'Vendedor (Propietario)'}
+								<span class="req-pill">CRM</span>
 							</div>
-							{#if ($contactsStore || []).length > 0}
+
+							{#if !selectedSeller}
 								<div class="crm-picker">
 									<input
 										type="text"
-										placeholder="Filtrar contacto en ATAIR..."
+										placeholder="Buscar en CRM (mín. {MIN_CRM_SEARCH_CHARS} letras, tel o correo)..."
 										bind:value={sellerSearch}
 									/>
-									<select
-										value={selectedSellerId}
-										on:change={(e) => onSelectSellerContact(e.currentTarget.value)}
-									>
-										<option value="">-- Vincular contacto del CRM (opcional) --</option>
-										{#each sellerMatches as c}
-											<option value={c.id}>{c.name} {c.lastname} ({c.telephon || 'sin tel'})</option>
-										{/each}
-									</select>
+
+									{#if !sellerSearchState.active}
+										<div class="search-hint">
+											Escribe al menos {MIN_CRM_SEARCH_CHARS} caracteres para buscar en el CRM.
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="inline-cta">
+												➕ Alta de Contacto ↗
+											</a>
+										</div>
+									{:else if sellerSearchState.results.length > 0}
+										<div class="search-results">
+											{#each sellerSearchState.results as c (c.id)}
+												<button
+													type="button"
+													class="search-result-item"
+													on:click={() => onSelectSellerContact(c)}
+												>
+													<strong>{c.name} {c.lastname}</strong>
+													<span class="result-meta">
+														📞 {c.telephon || 'Sin tel'} · ✉️ {c.email || 'Sin correo'}
+													</span>
+												</button>
+											{/each}
+										</div>
+										<div class="search-foot">
+											<span>¿No es ninguno?</span>
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="inline-cta">
+												➕ Ir a Alta de Contacto ↗
+											</a>
+										</div>
+									{:else}
+										<div class="empty-match">
+											<p>No encontramos ningún contacto con “{sellerSearch.trim()}”.</p>
+											<a href="/contacts/new" target="_blank" rel="noopener noreferrer" class="btn-alta">
+												➕ Ir a Alta de Contacto ↗
+											</a>
+											<small>Se abre en nueva pestaña; al guardarlo aparecerá aquí automáticamente sin perder tu avance.</small>
+										</div>
+									{/if}
+								</div>
+							{:else}
+								<div class="selected-chip">
+									<div class="chip-info">
+										<span class="chip-tag">✓ Vinculado al CRM</span>
+										<strong>{vendedorNombre}</strong>
+									</div>
+									<button type="button" class="btn-change" on:click={clearSeller}>Cambiar</button>
+								</div>
+
+								{#if !selectedSeller.telephon?.trim() || !selectedSeller.email?.trim()}
+									<div class="missing-contact-warn">
+										<span>
+											⚠️ Ficha incompleta ({!selectedSeller.telephon?.trim() ? 'sin teléfono' : ''}{!selectedSeller.telephon?.trim() && !selectedSeller.email?.trim() ? ' y ' : ''}{!selectedSeller.email?.trim() ? 'sin correo' : ''}).
+										</span>
+										<a
+											href={`/contact/${selectedSeller.id}`}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="inline-cta"
+										>
+											✏️ Completar ficha en CRM ↗
+										</a>
+									</div>
+								{/if}
+
+								<div class="form-field">
+									<label for="vend-nom">Nombre completo</label>
+									<input id="vend-nom" type="text" readonly class="readonly-input" value={vendedorNombre} />
+								</div>
+								<div class="form-field">
+									<label for="vend-tel">Teléfono / WhatsApp</label>
+									<input
+										id="vend-tel"
+										type="text"
+										bind:value={vendedorTelefono}
+										placeholder="Ej. 614 987 6543"
+									/>
+								</div>
+								<div class="form-field">
+									<label for="vend-mail">Correo electrónico</label>
+									<input
+										id="vend-mail"
+										type="email"
+										bind:value={vendedorEmail}
+										placeholder="correo@ejemplo.com"
+									/>
 								</div>
 							{/if}
-							<div class="form-field">
-								<label for="vend-nom">Nombre completo *</label>
-								<input
-									id="vend-nom"
-									type="text"
-									bind:value={vendedorNombre}
-									on:input={autoSuggestFolder}
-									placeholder="Nombre(s) y Apellidos"
-								/>
-							</div>
-							<div class="form-field">
-								<label for="vend-tel">Teléfono / WhatsApp</label>
-								<input
-									id="vend-tel"
-									type="text"
-									bind:value={vendedorTelefono}
-									placeholder="Ej. 614 987 6543"
-								/>
-							</div>
 						</div>
 					</div>
 
-					<!-- INMUEBLE Y MONTO -->
+					<!-- INMUEBLE Y MONTO (CRM OBLIGATORIO) -->
 					<div class="property-box">
-						<div class="party-box-title">🏠 Inmueble Objeto de la Operación</div>
-						{#if ($propertiesStore || []).length > 0}
-							<div class="crm-picker horizontal">
+						<div class="party-box-title">
+							🏠 Inmueble Objeto de la Operación
+							<span class="req-pill">CRM</span>
+						</div>
+
+						{#if !selectedProperty}
+							<div class="crm-picker">
 								<input
 									type="text"
-									placeholder="Filtrar propiedad del catálogo..."
+									placeholder="Escribe al menos {MIN_CRM_SEARCH_CHARS} caracteres (título, clave, colonia o calle)..."
 									bind:value={propSearch}
 								/>
-								<select
-									value={selectedPropertyId}
-									on:change={(e) => onSelectProperty(e.currentTarget.value)}
-								>
-									<option value="">-- Vincular propiedad existente (opcional) --</option>
-									{#each propMatches as p}
-										{@const pid = p.docId || p.id || p.public_id}
-										<option value={pid}>
-											{p.title || extractLocationName(p.location)} — ${(p.price || 0).toLocaleString('es-MX')}
-										</option>
-									{/each}
-								</select>
+
+								{#if !propSearchState.active}
+									<div class="search-hint">
+										Escribe al menos {MIN_CRM_SEARCH_CHARS} caracteres para buscar en el catálogo.
+										<a href="/subir-propiedad" target="_blank" rel="noopener noreferrer" class="inline-cta">
+											➕ Ir a Alta de Inmueble ↗
+										</a>
+									</div>
+								{:else if propSearchState.results.length > 0}
+									<div class="search-results">
+										{#each propSearchState.results as p (p.docId || p.id || p.public_id)}
+											<button
+												type="button"
+												class="search-result-item"
+												on:click={() => onSelectProperty(p)}
+											>
+												<strong>
+													{p.claveMH || p.claveEB || p.public_id || 'INM'} · {p.title || getPropertyDisplayLocation(p)}
+												</strong>
+												<span class="result-meta">
+													📍 {getPropertyDisplayLocation(p) || 'Sin colonia'} · $ {(Number(p.price || 0)).toLocaleString('es-MX')} MXN
+												</span>
+											</button>
+										{/each}
+									</div>
+									<div class="search-foot">
+										<span>¿No aparece la propiedad?</span>
+										<a href="/subir-propiedad" target="_blank" rel="noopener noreferrer" class="inline-cta">
+											➕ Ir a Alta de Inmueble ↗
+										</a>
+									</div>
+								{:else}
+									<div class="empty-match">
+										<p>No encontramos ningún inmueble con “{propSearch.trim()}”.</p>
+										<a href="/subir-propiedad" target="_blank" rel="noopener noreferrer" class="btn-alta">
+											➕ Ir a Alta de Inmueble ↗
+										</a>
+										<small>Se abre en nueva pestaña; al publicarlo aparecerá aquí automáticamente sin perder tu avance.</small>
+									</div>
+								{/if}
+							</div>
+						{:else}
+							<div class="selected-chip">
+								<div class="chip-info">
+									<span class="chip-tag">✓ Inmueble vinculado al CRM</span>
+									<strong>{selectedPropertyTitle || selectedPropertyId}</strong>
+								</div>
+								<button type="button" class="btn-change" on:click={clearProperty}>Cambiar</button>
+							</div>
+
+							<div class="form-grid-4">
+								<div class="form-field span-2">
+									<label for="inm-calle">Calle / Dirección</label>
+									<input id="inm-calle" type="text" bind:value={calle} placeholder="Ej. Calle Cedro" />
+								</div>
+								<div class="form-field">
+									<label for="inm-num">No. Exterior</label>
+									<input id="inm-num" type="text" bind:value={numeroOficial} placeholder="Ej. 1514-1" />
+								</div>
+								<div class="form-field">
+									<label for="inm-col">Colonia</label>
+									<input id="inm-col" type="text" bind:value={colonia} placeholder="Ej. Las Granjas" />
+								</div>
+								<div class="form-field">
+									<label for="inm-cp">C.P.</label>
+									<input id="inm-cp" type="text" bind:value={codigoPostal} placeholder="Ej. 31160" />
+								</div>
+								<div class="form-field">
+									<label for="inm-terr">Terreno (m²)</label>
+									<input id="inm-terr" type="number" min="0" bind:value={superficieTerrenoM2} />
+								</div>
+								<div class="form-field">
+									<label for="inm-const">Construcción (m²)</label>
+									<input id="inm-const" type="number" min="0" bind:value={superficieConstruccionM2} />
+								</div>
+								<div class="form-field">
+									<label for="inm-ciu">Ciudad</label>
+									<input id="inm-ciu" type="text" bind:value={ciudad} />
+								</div>
+								<div class="form-field span-2">
+									<label for="inm-precio">
+										{config.tipoOperacion === 'arrendamiento'
+											? 'Renta Mensual Pactada ($ MXN)'
+											: 'Precio Pactado ($ MXN)'}
+									</label>
+									<input
+										id="inm-precio"
+										type="number"
+										min="0"
+										bind:value={precioORenta}
+										placeholder="Ej. 2150000"
+									/>
+								</div>
 							</div>
 						{/if}
-
-						<div class="form-grid-4">
-							<div class="form-field span-2">
-								<label for="inm-calle">Calle / Dirección</label>
-								<input id="inm-calle" type="text" bind:value={calle} placeholder="Ej. Calle Cedro" />
-							</div>
-							<div class="form-field">
-								<label for="inm-num">No. Exterior</label>
-								<input id="inm-num" type="text" bind:value={numeroOficial} placeholder="Ej. 1514-1" />
-							</div>
-							<div class="form-field">
-								<label for="inm-col">Colonia</label>
-								<input id="inm-col" type="text" bind:value={colonia} placeholder="Ej. Las Granjas" />
-							</div>
-							<div class="form-field span-2">
-								<label for="inm-precio">
-									{config.tipoOperacion === 'arrendamiento'
-										? 'Renta Mensual Pactada ($ MXN)'
-										: 'Precio Pactado ($ MXN)'}
-								</label>
-								<input
-									id="inm-precio"
-									type="number"
-									bind:value={precioORenta}
-									placeholder="Ej. 2150000"
-								/>
-							</div>
-							<div class="form-field span-2">
-								<label for="inm-ciu">Ciudad</label>
-								<input id="inm-ciu" type="text" bind:value={ciudad} />
-							</div>
-						</div>
 					</div>
 				</div>
 			</div>
 
 			<div class="modal-footer">
-				<button class="btn-cancel" on:click={() => dispatch('close')} disabled={saving}>
-					Cancelar
-				</button>
-				<button
-					class="btn-save"
-					on:click={handleSubmit}
-					disabled={saving || !compradorNombre.trim() || !vendedorNombre.trim()}
-				>
-					{saving ? 'Guardando en Firestore...' : '✓ Crear Expediente y Generar Checklist'}
-				</button>
+				{#if missingItems.length > 0}
+					<span class="missing-pill">
+						Falta seleccionar desde CRM: <strong>{missingItems.join(', ')}</strong>
+					</span>
+				{/if}
+				<div class="footer-btns">
+					<button type="button" class="btn-cancel" on:click={() => dispatch('close')} disabled={saving}>
+						Cancelar
+					</button>
+					<button type="button" class="btn-save" on:click={handleSubmit} disabled={!canSubmit}>
+						{saving ? 'Guardando en Firestore...' : '✓ Crear Expediente y Generar Checklist'}
+					</button>
+				</div>
 			</div>
 		</div>
 	</div>
@@ -468,9 +731,27 @@
 		margin: 0;
 	}
 
+	.label-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
+
+	.auto-badge {
+		font-size: 0.7rem;
+		font-weight: 700;
+		color: #34d399;
+		background: rgba(16, 185, 129, 0.14);
+		border: 1px solid rgba(16, 185, 129, 0.35);
+		padding: 0.15rem 0.5rem;
+		border-radius: 999px;
+	}
+
 	.dual-parties {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
 		gap: 0.9rem;
 	}
 
@@ -486,36 +767,197 @@
 	}
 
 	.party-box-title {
-		font-size: 0.83rem;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		font-size: 0.84rem;
 		font-weight: 700;
 		color: var(--text-1);
+	}
+
+	.req-pill {
+		font-size: 0.65rem;
+		font-weight: 800;
+		letter-spacing: 0.05em;
+		color: #38bdf8;
+		background: rgba(56, 189, 248, 0.14);
+		border: 1px solid rgba(56, 189, 248, 0.3);
+		padding: 0.12rem 0.45rem;
+		border-radius: 999px;
 	}
 
 	.crm-picker {
 		display: flex;
 		flex-direction: column;
-		gap: 0.35rem;
-		padding-bottom: 0.5rem;
-		border-bottom: 1px dashed var(--border);
-	}
-
-	.crm-picker.horizontal {
-		display: grid;
-		grid-template-columns: 1fr 2fr;
-		gap: 0.5rem;
+		gap: 0.45rem;
 	}
 
 	.crm-picker input,
-	.crm-picker select,
 	.form-field input {
 		width: 100%;
-		padding: 0.45rem 0.68rem;
+		padding: 0.48rem 0.7rem;
 		border-radius: 7px;
 		border: 1px solid var(--input-border, var(--border));
 		background: var(--input-bg, var(--surface-1));
 		color: var(--input-text, var(--text-1));
 		font-size: 0.82rem;
 		outline: none;
+		box-sizing: border-box;
+	}
+
+	.readonly-input {
+		opacity: 0.82;
+		cursor: not-allowed;
+		font-weight: 600;
+	}
+
+	.search-hint {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+		font-size: 0.74rem;
+		color: var(--text-muted);
+	}
+
+	.search-results {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		max-height: 190px;
+		overflow-y: auto;
+	}
+
+	.search-result-item {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.12rem;
+		width: 100%;
+		text-align: left;
+		padding: 0.5rem 0.65rem;
+		border-radius: 7px;
+		border: 1px solid var(--border);
+		background: var(--surface-card);
+		color: var(--text-1);
+		cursor: pointer;
+		font-size: 0.8rem;
+		transition: border-color 0.14s, background 0.14s;
+	}
+
+	.search-result-item:hover {
+		border-color: #38bdf8;
+		background: rgba(56, 189, 248, 0.08);
+	}
+
+	.result-meta {
+		font-size: 0.72rem;
+		color: var(--text-muted);
+	}
+
+	.search-foot {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		font-size: 0.73rem;
+		color: var(--text-muted);
+		padding-top: 0.25rem;
+	}
+
+	.empty-match {
+		padding: 0.7rem;
+		border-radius: 8px;
+		border: 1px dashed rgba(245, 158, 11, 0.45);
+		background: rgba(245, 158, 11, 0.08);
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		align-items: flex-start;
+		font-size: 0.78rem;
+		color: var(--text-1);
+	}
+
+	.empty-match p {
+		margin: 0;
+	}
+
+	.empty-match small {
+		font-size: 0.7rem;
+		color: var(--text-muted);
+	}
+
+	.btn-alta {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
+		padding: 0.38rem 0.75rem;
+		border-radius: 7px;
+		background: #0284c7;
+		color: #ffffff;
+		font-weight: 700;
+		font-size: 0.78rem;
+		text-decoration: none;
+	}
+
+	.inline-cta {
+		color: #38bdf8;
+		font-weight: 700;
+		text-decoration: none;
+		white-space: nowrap;
+	}
+
+	.inline-cta:hover {
+		text-decoration: underline;
+	}
+
+	.selected-chip {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.6rem;
+		padding: 0.5rem 0.7rem;
+		border-radius: 8px;
+		background: rgba(16, 185, 129, 0.12);
+		border: 1px solid rgba(16, 185, 129, 0.35);
+	}
+
+	.chip-info {
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+		font-size: 0.82rem;
+		color: var(--text-1);
+	}
+
+	.chip-tag {
+		font-size: 0.68rem;
+		font-weight: 700;
+		color: #34d399;
+	}
+
+	.btn-change {
+		padding: 0.3rem 0.6rem;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		background: var(--surface-card);
+		color: var(--text-1);
+		font-size: 0.73rem;
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.missing-contact-warn {
+		display: flex;
+		flex-direction: column;
+		gap: 0.25rem;
+		padding: 0.45rem 0.65rem;
+		border-radius: 7px;
+		background: rgba(245, 158, 11, 0.12);
+		border: 1px solid rgba(245, 158, 11, 0.38);
+		font-size: 0.73rem;
+		color: #fbbf24;
 	}
 
 	.form-field {
@@ -525,7 +967,7 @@
 	}
 
 	.form-field label {
-		font-size: 0.75rem;
+		font-size: 0.74rem;
 		font-weight: 600;
 		color: var(--text-muted);
 	}
@@ -541,22 +983,42 @@
 	}
 
 	@media (max-width: 680px) {
-		.form-grid-4,
-		.crm-picker.horizontal {
+		.form-grid-4 {
 			grid-template-columns: 1fr;
 		}
 		.span-2 {
 			grid-column: span 1;
 		}
+		.modal-footer {
+			flex-direction: column;
+			align-items: stretch;
+		}
 	}
 
 	.modal-footer {
 		display: flex;
-		justify-content: flex-end;
+		justify-content: space-between;
+		align-items: center;
+		flex-wrap: wrap;
 		gap: 0.75rem;
 		padding: 0.95rem 1.4rem;
 		border-top: 1px solid var(--border);
 		background: var(--surface-card);
+	}
+
+	.missing-pill {
+		font-size: 0.77rem;
+		color: #fbbf24;
+		background: rgba(245, 158, 11, 0.12);
+		border: 1px solid rgba(245, 158, 11, 0.3);
+		padding: 0.32rem 0.68rem;
+		border-radius: 999px;
+	}
+
+	.footer-btns {
+		display: flex;
+		gap: 0.65rem;
+		margin-left: auto;
 	}
 
 	.btn-cancel {
@@ -580,7 +1042,7 @@
 	}
 
 	.btn-save:disabled {
-		opacity: 0.55;
+		opacity: 0.45;
 		cursor: not-allowed;
 	}
 </style>
